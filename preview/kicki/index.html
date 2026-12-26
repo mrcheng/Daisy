@@ -2562,7 +2562,7 @@
             const twister = {
                 env: 0,
                 sag: 0,
-                attackCoeff: Math.exp(-1 / (settings.twisterAttack * sampleRate)),
+                attackCoeff: Math.exp(-1 / (0.003 * sampleRate)),
                 releaseCoeff: Math.exp(-1 / (settings.twisterRecovery * sampleRate)),
             };
 

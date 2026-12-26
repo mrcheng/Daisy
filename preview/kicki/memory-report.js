@@ -1,14 +1,14 @@
 window.KICKI_MEMORY_REPORT = {
     "target": "KickiDanielsson",
-    "generatedAt": "2026-12-26T12:43:50+01:00",
+    "generatedAt": "2026-12-26T12:55:49+01:00",
     "regions": [
         {
             "name": "FLASH",
-            "usedBytes": 80128,
+            "usedBytes": 79984,
             "totalBytes": 131072,
-            "used": "78.2 KB",
+            "used": "78.1 KB",
             "total": "128 KB",
-            "percent": 61.13
+            "percent": 61.02
         },
         {
             "name": "DTCMRAM",
@@ -20,11 +20,11 @@ window.KICKI_MEMORY_REPORT = {
         },
         {
             "name": "SRAM",
-            "usedBytes": 13028,
+            "usedBytes": 13036,
             "totalBytes": 524288,
             "used": "12.7 KB",
             "total": "512 KB",
-            "percent": 2.48
+            "percent": 2.49
         },
         {
             "name": "RAM_D2",

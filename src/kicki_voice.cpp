@@ -2,25 +2,15 @@
 #include <math.h>
 #include "Filters/svf.h"
 
-namespace
-{
-Settings sound;
-daisysp::Svf lowpass;
-float rate;
-double phase, pitch_env, pitch_decay;
-float env, sag, attack_coeff, release_coeff;
-uint32_t pos, attack, decay_end, release_end, end;
-Scope scope;
+static float Unit(float x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
 
-float Unit(float x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
-
-uint32_t Samples(float sec)
+uint32_t KickVoice::Samples(float sec)
 {
     const auto n = static_cast<uint32_t>(sec * rate + 0.5f);
     return n ? n : 1;
 }
 
-float Amp()
+float KickVoice::Amp()
 {
     if(pos < attack)
         return float(pos) / attack;
@@ -31,13 +21,13 @@ float Amp()
     return 0;
 }
 
-float Saturate(float x, float drive)
+static float Saturate(float x, float drive)
 {
     x *= 1 + 20 * drive;
     return x / (1 + fabsf(x));
 }
 
-float Twister(float x, float master)
+float KickVoice::Twister(float x, float master)
 {
     const float pull = Unit(sound.twisterPull * master);
     if(!sound.twisterOn || pull == 0 || sound.twisterRatio <= 1)
@@ -53,16 +43,15 @@ float Twister(float x, float master)
         x = Saturate(x + sinf(x * 24) * strain * .025f, strain * .35f);
     return x * (1 - sag);
 }
-}
 
-void InitKick(float sample_rate)
+void KickVoice::Init(float sample_rate)
 {
     rate = sample_rate;
     pos = end = 0;
     scope = {};
 }
 
-void TriggerKick(const Settings& s, float pitch, float decay)
+void KickVoice::Trigger(const Settings& s, float pitch, float decay)
 {
     sound = s;
     sound.baseFreq *= exp2f(pitch);
@@ -71,7 +60,8 @@ void TriggerKick(const Settings& s, float pitch, float decay)
     release_end = decay_end + Samples(s.release);
     end = release_end + Samples(.020f);
     pitch_decay = exp(-1.0 / (double(rate) * s.pitchDecay));
-    attack_coeff = expf(-1 / (rate * s.twisterAttack));
+    // The original browser's renderKickBuffer uses a fixed 3 ms detector.
+    attack_coeff = expf(-1 / (rate * .003f));
     release_coeff = expf(-1 / (rate * s.twisterRecovery));
     lowpass.Init(rate);
     lowpass.SetFreq(s.cutoff);
@@ -83,7 +73,7 @@ void TriggerKick(const Settings& s, float pitch, float decay)
     scope = {};
 }
 
-void RenderKick(float* left, float* right, size_t size, float dist, float twist)
+void KickVoice::Render(float* left, float* right, size_t size, float dist, float twist)
 {
     const float clip = 1 + 16 * Unit(sound.simpleClipDrive * dist);
     const float drive = Unit(sound.overdriveDrive * dist);
@@ -128,4 +118,12 @@ void RenderKick(float* left, float* right, size_t size, float dist, float twist)
     }
 }
 
-Scope ReadScope() { return scope; }
+// Seed, Patch SM and USB capture use a single embedded voice.
+static KickVoice voice;
+void InitKick(float rate) { voice.Init(rate); }
+void TriggerKick(const Settings& s, float pitch, float decay) { voice.Trigger(s, pitch, decay); }
+void RenderKick(float* l, float* r, size_t n, float dist, float twist)
+{
+    voice.Render(l, r, n, dist, twist);
+}
+Scope ReadScope() { return voice.scope; }

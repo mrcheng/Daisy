@@ -1,6 +1,6 @@
 # Kicki för Windows
 
-Starta **windows/out/Kicki.exe**. Programmet kör samma [C++-motor](../src/kicki_voice.cpp), [ljudbank](../src/kicki_bank.h) och [OLED-bild](../src/kicki_screen.h) som Patch SM. Det använder Windows standardutgång i mono vid 48 kHz. Daisyn behöver inte vara inkopplad.
+Starta **windows/out/Kicki.exe**. Programmet kör samma [C++-motor](../src/kicki_voice.cpp), [ljudbank](../src/kicki_bank.h) och [OLED-bild](../src/kicki_screen.h) som Patch SM. En separat ljudtråd spelar samma signal i båda kanalerna vid 48 kHz. Daisyn behöver inte vara inkopplad.
 
 | Reglage | Funktion |
 |---|---|
@@ -36,4 +36,6 @@ node tools/kicki_bank.mjs --test
 
 Vid ändringar av COMPILED_PRESET_BANK i preview/kicki/index.html, kör `node tools/kicki_bank.mjs`, bygg om både app och firmware och upprepa testet. Lokala ändringar som bara finns i webbläsarens lagring ingår inte. Verktyget för inklistrade konstanter gäller fortfarande Seed.
 
-Jämförelsen gäller enskilda slag vid presetens sparade värden, före Windows ljudutgång. Patch SM och Windows startar om en röst vid varje slag. Webbens Web Audio-källor kan överlappa vid snabb upprepning.
+Jämförelsen gäller enskilda slag vid presetens sparade värden, före Windows ljudutgång. Kör `python windows/compare.py` med Playwright och Chrome för att jämföra mot originalsidans sex presetknappar från Git-version `b30cce1`.
+
+Twister använder originalets fasta attacktid på 3 ms oavsett sparat attackvärde. Windows låter upp till 16 slag klinga ut samtidigt och läser rattarna vid varje nytt slag, som i webbprototypen. Patch SM startar om en röst vid varje slag.

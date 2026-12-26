@@ -6,57 +6,21 @@
 #include <cmath>
 #include <cwchar>
 #include "kicki_screen.h"
+#include "audio.h"
 
 using namespace Gdiplus;
 namespace
 {
-constexpr int width = 512, height = 738, frames = 480;
+constexpr int width = 512, height = 738;
 Panel panel;
 bool repeat, trigger;
 int bpm = int(bank[0].sound.bpm), drag = -1, startY;
 float startValue;
-DWORD flash;
-HWAVEOUT audio;
-WAVEHDR buffers[5];
-short samples[5][frames];
-unsigned countdown;
-
-// The window receives WOM_DONE. Sound and input run on the same thread.
-void Fill(WAVEHDR& buffer)
+Playback audio;
+void Submit()
 {
-    auto pcm = reinterpret_cast<short*>(buffer.lpData);
-    for(int i = 0; i < frames; i += 4)
-    {
-        if(trigger || (repeat && !countdown))
-        {
-            trigger = false;
-            TriggerKick(bank[panel.slot].sound, panel.pitch, panel.decay);
-            countdown = (720000 / bpm) * 4;
-            flash = GetTickCount();
-        }
-        if(countdown) countdown -= 4;
-        float l[4], r[4];
-        RenderKick(l, r, 4, panel.dist, panel.twist);
-        for(int j = 0; j < 4; ++j)
-            pcm[i+j] = short(32767 * fminf(1, fmaxf(-1, l[j])));
-    }
-    waveOutWrite(audio, &buffer, sizeof buffer);
-}
-
-bool OpenAudio(HWND window)
-{
-    WAVEFORMATEX fmt{WAVE_FORMAT_PCM, 1, 48000, 96000, 2, 16, 0};
-    if(waveOutOpen(&audio, WAVE_MAPPER, &fmt, DWORD_PTR(window), 0, CALLBACK_WINDOW))
-        return false;
-    InitKick(48000);
-    for(int i = 0; i < 5; ++i)
-    {
-        buffers[i].lpData = reinterpret_cast<char*>(samples[i]);
-        buffers[i].dwBufferLength = sizeof samples[i];
-        if(waveOutPrepareHeader(audio, &buffers[i], sizeof(WAVEHDR))) return false;
-        Fill(buffers[i]);
-    }
-    return true;
+    audio.Submit(panel,bpm,repeat,trigger);
+    trigger=false;
 }
 
 constexpr ARGB ink = 0xff191e22, cream = 0xfff5ecd8, orange = 0xffff6738,
@@ -118,7 +82,8 @@ void Paint(Graphics& g)
     Box(g,0,79,width,5,orange);
     Box(g,50,100,412,220,black,10);
     Screen oled;
-    oled.Draw(panel,ReadScope());
+    DWORD flash;
+    oled.Draw(panel,audio.Display(flash));
     g.SetSmoothingMode(SmoothingModeNone);
     SolidBrush dot(mint);
     for(int y=0;y<64;y++)
@@ -176,7 +141,6 @@ void Select(unsigned i)
 void Toggle()
 {
     repeat = !repeat;
-    countdown = 0;
 }
 
 void Tempo(int step)
@@ -199,9 +163,6 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
     const int y = MulDiv(GET_Y_LPARAM(l),height,rect.bottom ? rect.bottom : 1);
     switch(msg)
     {
-        case MM_WOM_DONE:
-            if(audio) Fill(*reinterpret_cast<WAVEHDR*>(l));
-            return 0;
         case WM_TIMER:
             InvalidateRect(hwnd,nullptr,FALSE);
             return 0;
@@ -210,24 +171,26 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
         {
             PAINTSTRUCT ps;
             HDC dc = BeginPaint(hwnd,&ps);
-            Bitmap bitmap(width,height,PixelFormat32bppPARGB);
+            // Draw once at panel resolution. Let GDI scale the opaque pixels.
+            static DWORD pixels[width * height];
+            Bitmap bitmap(width,height,width*4,PixelFormat32bppRGB,
+                          reinterpret_cast<BYTE*>(pixels));
             { Graphics g(&bitmap); Paint(g); }
-            {
-                Graphics g(dc);
-                g.SetInterpolationMode(InterpolationModeNearestNeighbor);
-                g.SetPixelOffsetMode(PixelOffsetModeHalf);
-                g.DrawImage(&bitmap,0,0,int(rect.right),int(rect.bottom));
-            }
+            BITMAPINFO info{};
+            info.bmiHeader = {sizeof(BITMAPINFOHEADER),width,-height,1,32,BI_RGB};
+            StretchDIBits(dc,0,0,rect.right,rect.bottom,0,0,width,height,
+                          pixels,&info,DIB_RGB_COLORS,SRCCOPY);
             EndPaint(hwnd,&ps);
             return 0;
         }
         case WM_KEYDOWN:
             if(w==VK_OEM_PLUS || w==VK_ADD) Tempo(1);
             if(w==VK_OEM_MINUS || w==VK_SUBTRACT) Tempo(-1);
-            if(l & (1u<<30)) return 0;
+            if(l & (1u<<30)) { Submit(); return 0; }
             if(w>='1' && w<='6') Select(unsigned(w-'1'));
             if(w==VK_SPACE) trigger=true;
             if(w=='R') Toggle();
+            Submit();
             return 0;
         case WM_LBUTTONDOWN:
             if(y>=493 && y<=541 && x>=25 && x<487) Select((x-25)/78);
@@ -241,7 +204,7 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
             if(y>=332 && y<=447 && abs(x-(x<256 ? 140 : 372))<60)
                 drag = x<256 ? 0 : 1;
             if(y>=572 && y<=610) drag = x<256 ? 2 : 3;
-            if(drag<0) return 0;
+            if(drag<0) { Submit(); return 0; }
             startValue=Control(drag);
             startY=y;
             SetCapture(hwnd);
@@ -251,10 +214,12 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
             {
                 float v = drag<2 ? startValue+(startY-y)/85.f : (x-(drag==2?137:375))/107.f;
                 Control(drag)=drag<2 ? fminf(2,fmaxf(0,v)) : fminf(1,fmaxf(-1,v));
+                Submit();
             }
             return 0;
         case WM_RBUTTONDOWN:
             if(y>=550 && y<=610) Control(x<256?2:3)=0;
+            Submit();
             return 0;
         case WM_CAPTURECHANGED: drag=-1; return 0;
         case WM_LBUTTONUP: ReleaseCapture(); return 0;
@@ -286,7 +251,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show)
     AdjustWindowRect(&r,style,FALSE);
     HWND hwnd=CreateWindowW(wc.lpszClassName,L"Kicki Danielsson  /  Patch SM",style,
         CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
-    if(!hwnd || !OpenAudio(hwnd))
+    if(!hwnd || !audio.Open())
     {
         MessageBoxW(nullptr,L"Kunde inte öppna ljudutgången i Windows.",L"Kicki",MB_ICONERROR);
         return 1;
@@ -295,9 +260,6 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show)
     ShowWindow(hwnd,show);
     MSG msg;
     while(GetMessage(&msg,nullptr,0,0)>0) DispatchMessage(&msg);
-    waveOutReset(audio);
-    for(auto& buffer : buffers) waveOutUnprepareHeader(audio,&buffer,sizeof buffer);
-    waveOutClose(audio);
     GdiplusShutdown(token);
     return 0;
 }
