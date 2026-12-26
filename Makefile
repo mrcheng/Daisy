@@ -5,7 +5,30 @@ TARGET = KickiDanielsson
 .DEFAULT_GOAL := all
 
 # Sources
-CPP_SOURCES = src/kicki.cpp
+CPP_SOURCES = src/kicki.cpp src/kicki_voice.cpp
+
+# Keep objects with different board flags separate, even when switching modes.
+MODE ?= seed
+ifneq ($(MODE),seed)
+ifeq ($(MODE),patch-led)
+CPP_SOURCES = src/patch_led.cpp
+else ifeq ($(MODE),patch-usb)
+CPP_SOURCES = src/patch_usb.cpp src/kicki_voice.cpp
+else ifeq ($(MODE),patch-demo)
+CPP_SOURCES = src/patch.cpp src/kicki_voice.cpp
+C_DEFS += -DKICKI_DEMO
+else ifeq ($(MODE),patch-live)
+CPP_SOURCES = src/patch.cpp src/kicki_voice.cpp
+else
+$(error Unknown MODE. Choose seed, patch-led, patch-usb, patch-demo or patch-live)
+endif
+TARGET := Kicki-$(MODE)
+override BUILD_DIR := build/$(MODE)
+build:
+	mkdir -p build
+$(BUILD_DIR): | build
+program-dfu: all
+endif
 
 # Library Locations
 LIBDAISY_DIR = libDaisy

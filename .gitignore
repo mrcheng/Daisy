@@ -1,4 +1,7 @@
 build/
+/windows/out/
+/recordings/Kicki-Daisy-*.wav
+/recordings/Kicki-Daisy-*.mp3
 *.elf
 *.hex
 *.bin

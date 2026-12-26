@@ -2,6 +2,16 @@
 
 Small drum synth experiments for the Electro-Smith Daisy Seed.
 
+## Kicki på Daisy Patch SM
+
+[Börja här inför workshopen](docs/kicki/README.md) · [Koppling och mätprotokoll](docs/kicki/koppling.md) · [Firmware och speltest](docs/kicki/test.md)
+
+The workshop prototype uses a Daisy Patch SM. See the [build modes](docs/kicki/test.md) for that board. The default build and the instructions below target the Daisy Seed.
+
+## Windows simulator
+
+[Build and play Kicki on Windows](windows/README.md) with the C++ voice and 128×64 display shared with Patch SM.
+
 ## Test In Browser
 
 - [Kicki Danielsson browser preview](https://mrcheng.github.io/Daisy/preview/kicki/)
