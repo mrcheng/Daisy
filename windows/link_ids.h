@@ -5,3 +5,4 @@
 #define ID_DIVISION 204
 #define ID_OFFSET 205
 #define ID_TRANSPORT 206
+#define ID_LATENCY 207

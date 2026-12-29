@@ -39,7 +39,7 @@ class LinkSync
         link.enable(value);
     }
 
-    bool BeginBlock(unsigned queuedFrames, unsigned blockFrames)
+    bool BeginBlock(long long outputDelayUs, unsigned blockFrames)
     {
         if(!Enabled())
         {
@@ -51,9 +51,9 @@ class LinkSync
         const auto state = link.captureAudioSessionState();
         const int d = Division();
         const double steps = 0.5 * (1 << d);
-        // Evaluate the timeline when these samples reach the output.
-        const auto measured = link.clock().micros() + Micros(queuedFrames * 1000000LL / 48000);
-        // Keep adjacent blocks contiguous despite jitter in waveOut notifications.
+        // Evaluate the timeline when these samples reach the hardware output.
+        const auto measured = link.clock().micros() + Micros(outputDelayUs);
+        // Keep adjacent blocks contiguous despite jitter in audio notifications.
         // Follow slow clock drift and re-anchor after a stall.
         const auto error = measured - nextOutput;
         const auto output = std::abs(error.count()) > 20000

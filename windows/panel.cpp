@@ -169,6 +169,14 @@ void LinkStatus(HWND dialog)
         !session.Enabled() ? L"Lokalt tempo från valt ljud" :
         !session.Follow() ? L"Starta själv med LOOP" :
         session.Running() ? L"Spelar i takt" : L"Väntar på start från Link");
+    const int latencyMs = audio.DriverLatencyMs();
+    wchar_t latencyLabel[64], currentLabel[64]{};
+    if(latencyMs >= 0)
+        swprintf_s(latencyLabel,L"Kompensera ljudfördröjning (+%d ms)",latencyMs);
+    else wcscpy_s(latencyLabel,L"Kompensera ljudfördröjning");
+    GetDlgItemTextW(dialog,ID_LATENCY,currentLabel,64);
+    if(wcscmp(currentLabel,latencyLabel)!=0)
+        SetDlgItemTextW(dialog,ID_LATENCY,latencyLabel);
 }
 
 INT_PTR CALLBACK LinkDialog(HWND dlg,UINT msg,WPARAM w,LPARAM)
@@ -178,6 +186,7 @@ INT_PTR CALLBACK LinkDialog(HWND dlg,UINT msg,WPARAM w,LPARAM)
         case WM_INITDIALOG:
             CheckDlgButton(dlg,ID_ENABLE,session.Enabled());
             CheckDlgButton(dlg,ID_FOLLOW,session.Follow());
+            CheckDlgButton(dlg,ID_LATENCY,audio.AutoLatency());
             for(auto label : {L"1/2",L"1/4",L"1/8",L"1/16"})
                 SendDlgItemMessageW(dlg,ID_DIVISION,CB_ADDSTRING,0,LPARAM(label));
             SendDlgItemMessageW(dlg,ID_DIVISION,CB_SETCURSEL,session.Division(),0);
@@ -206,6 +215,9 @@ INT_PTR CALLBACK LinkDialog(HWND dlg,UINT msg,WPARAM w,LPARAM)
                 case ID_DIVISION:
                     if(HIWORD(w)==CBN_SELCHANGE)
                         session.SetDivision(int(SendDlgItemMessageW(dlg,ID_DIVISION,CB_GETCURSEL,0,0)));
+                    return TRUE;
+                case ID_LATENCY:
+                    audio.SetAutoLatency(IsDlgButtonChecked(dlg,ID_LATENCY)==BST_CHECKED);
                     return TRUE;
                 case ID_OFFSET:
                 {

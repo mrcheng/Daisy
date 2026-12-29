@@ -27,9 +27,10 @@ class Playback
         float dist, twist;
     };
     static constexpr UINT32 sampleRate = 48000;
-    std::atomic<bool> extraBuffer{false}, attenuate{false};
+    std::atomic<bool> extraBuffer{false}, attenuate{false}, autoLatency{true};
     std::atomic<unsigned> emptyQueues{0}, overloads{0};
     std::atomic<unsigned> normalMs{30}, extraMs{100};
+    std::atomic<int> driverLatencyMs{-1};
     std::atomic<bool> writeFailed{false}, openOk{false};
     float gain = 1;
     HANDLE stop{}, ready{}, started{};
@@ -37,6 +38,10 @@ class Playback
     IMMDevice* device{};
     IAudioClient* client{};
     IAudioRenderClient* render{};
+    IAudioClock* clock{};
+    UINT64 clockFreq = 0, totalFramesWritten = 0;
+    LONGLONG qpcFreq = 10000000;
+    long long streamLatencyUs = 0;
     UINT32 bufferFrames = 0, normalFrames = 1440, extraFrames = 4800;
     Hit hits[16]{};
     unsigned current = 0;
@@ -47,7 +52,31 @@ class Playback
     DWORD lastHit = 0;
     std::thread worker;
 
-    void Fill(float* outBuf, UINT32 frameCount, UINT32 queuedFrames)
+    long long OutputDelayUs(UINT32 padding)
+    {
+        const long long padUs = static_cast<long long>(padding) * 1000000LL / sampleRate;
+        long long measuredUs = padUs + streamLatencyUs;
+        if(clock && clockFreq)
+        {
+            UINT64 pos = 0, qpcHns = 0;
+            if(SUCCEEDED(clock->GetPosition(&pos, &qpcHns)))
+            {
+                LARGE_INTEGER nowQpc{};
+                QueryPerformanceCounter(&nowQpc);
+                const double nowHns = double(nowQpc.QuadPart) * 1e7 / double(qpcFreq);
+                const double ageUs = qpcHns ? (nowHns - double(qpcHns)) * 0.1 : 0.0;
+                const double writtenSec = double(totalFramesWritten) / double(sampleRate);
+                const double playedSec = double(pos) / double(clockFreq);
+                const double inFlightUs = (writtenSec - playedSec) * 1e6 - ageUs;
+                if(std::isfinite(inFlightUs) && inFlightUs >= double(padUs) && inFlightUs <= 500000.0)
+                    measuredUs = llround(inFlightUs);
+            }
+        }
+        driverLatencyMs = int((measuredUs - padUs + 500) / 1000);
+        return autoLatency.load() ? measuredUs : padUs;
+    }
+
+    void Fill(float* outBuf, UINT32 frameCount, long long outputDelayUs)
     {
         Controls c;
         {
@@ -55,7 +84,7 @@ class Playback
             c = controls;
             controls.trigger = false;
         }
-        const bool linked = sync.BeginBlock(queuedFrames, frameCount);
+        const bool linked = sync.BeginBlock(outputDelayUs, frameCount);
         const float target = attenuate ? .5f : 1.f;
         const float step = (target - gain) / float(frameCount);
         bool overload = false;
@@ -105,9 +134,14 @@ class Playback
     void CloseStream()
     {
         if(client) client->Stop();
+        if(clock) { clock->Release(); clock = nullptr; }
         if(render) { render->Release(); render = nullptr; }
         if(client) { client->Release(); client = nullptr; }
         if(device) { device->Release(); device = nullptr; }
+        clockFreq = 0;
+        totalFramesWritten = 0;
+        streamLatencyUs = 0;
+        driverLatencyMs = -1;
     }
 
     bool OpenStream()
@@ -151,6 +185,23 @@ class Playback
             return false;
         }
 
+        if(SUCCEEDED(client->GetService(__uuidof(IAudioClock),
+                                        reinterpret_cast<void**>(&clock))) && clock)
+        {
+            if(FAILED(clock->GetFrequency(&clockFreq)) || !clockFreq)
+            {
+                clock->Release();
+                clock = nullptr;
+                clockFreq = 0;
+            }
+        }
+        REFERENCE_TIME rawLatency = 0;
+        if(SUCCEEDED(client->GetStreamLatency(&rawLatency)) && rawLatency > 0)
+            streamLatencyUs = rawLatency / 10;
+        LARGE_INTEGER freq{};
+        if(QueryPerformanceFrequency(&freq) && freq.QuadPart > 0)
+            qpcFreq = freq.QuadPart;
+
         const UINT32 periodFrames = UINT32((defPeriod * sampleRate + 9999999LL) / 10000000LL);
         normalFrames = std::min(bufferFrames, std::max<UINT32>(1440u, periodFrames * 3));
         extraFrames = bufferFrames;
@@ -165,6 +216,7 @@ class Playback
             CloseStream();
             return false;
         }
+        totalFramesWritten = initial;
         ResetEvent(ready);
         if(FAILED(client->Start()))
         {
@@ -229,8 +281,10 @@ class Playback
                 hr = render->GetBuffer(toWrite, &data);
                 if(SUCCEEDED(hr))
                 {
-                    Fill(reinterpret_cast<float*>(data), toWrite, padding);
+                    const long long delayUs = OutputDelayUs(padding);
+                    Fill(reinterpret_cast<float*>(data), toWrite, delayUs);
                     hr = render->ReleaseBuffer(toWrite, 0);
+                    if(SUCCEEDED(hr)) totalFramesWritten += toWrite;
                 }
                 if(hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING)
                 {
@@ -254,6 +308,9 @@ class Playback
     LinkSync sync;
     void ToggleBuffer() { extraBuffer = !extraBuffer; }
     void ToggleGain() { attenuate = !attenuate; }
+    bool AutoLatency() const { return autoLatency.load(); }
+    void SetAutoLatency(bool value) { autoLatency = value; }
+    int DriverLatencyMs() const { return driverLatencyMs.load(); }
     void Status(wchar_t (&text)[128]) const
     {
         if(writeFailed) wcscpy_s(text,L"Ljudfel vid skrivning. Starta om Kicki.");

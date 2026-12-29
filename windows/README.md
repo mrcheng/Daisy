@@ -30,7 +30,7 @@ Spela samma ljud med LOOP. Prova först F2 och sedan F2 igen för att återgå t
 
 Inställningarna gäller direkt. Stäng dialogen för att jobba med ljuden. Under synkad uppspelning hörs ett nytt eller importerat ljud på nästa slag. Mellanslag spelar fortfarande ett extra slag direkt. Link styr tempot medan synken är aktiv. Presetbyten ändrar inte sessionens tempo och varje ljud behåller sitt lokala BPM.
 
-Om kicken hörs för sent, prova ett negativt värde under **Tidsjustering**. Positiva värden fördröjer ljudet. Intervallet är ±50 ms. Link är avstängt när appen startar och finns bara i Windows-prototypen.
+**Kompensera ljudfördröjning** är på som standard och mäter automatiskt ljudkortets fördröjning via Windows ljudklocka. Om kicken ändå hörs för sent, prova ett negativt värde under **Tidsjustering** (eller stäng av den automatiska kompenseringen om drivrutinen rapporterar fel). Positiva värden fördröjer ljudet. Intervallet är ±50 ms. Link är avstängt när appen startar och finns bara i Windows-prototypen.
 
 ## Importera ett ljud från webbsimulatorn
 
