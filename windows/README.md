@@ -22,15 +22,17 @@ Spela samma ljud med LOOP. Prova först F2 och sedan F2 igen för att återgå t
 
 **Tom kö** räknar hur ofta Kicki hittar Windows ljudkö helt tömd vid påfyllning. **Överstyrning** räknar 10 ms-block som når full digital nivå efter mixning och utnivå. Båda räknarna gäller sedan programstart. Titta efter ökningar när det knastrar. Räknarna kan inte upptäcka alla fel i drivrutinen eller mixern. Vid omstart återgår utgången till 30 ms och 0 dB.
 
-## Testa presets med Ableton Link
+## Inställningar och Ableton Link
 
-1. Slå på Link i Ableton Live. Klicka på **LINK** i Kicki eller tryck **L** och välj **Aktivera Ableton Link**. Kontrollera att minst en annan enhet syns och att tempot stämmer.
-2. Välj slagindelning. **1/4** ger en kick på varje fjärdedel. Du kan också välja 1/2, 1/8 eller 1/16.
-3. Välj **Följ start och stopp** om du vill styra uppspelningen från Live. Aktivera även Start Stop Sync där. Annars kan du stänga dialogen och trycka **R** eller **LOOP** för att spela i takt. Lokal start eller stopp stänger av följläget i Kicki.
+Klicka på inställningsknappen uppe till höger (eller tryck **L**) för att öppna rullgardinsmenyn för Ableton Link, latens och ljudutgång. Knappen lyser orange medan Link är aktiverat. Klicka utanför menyn eller tryck **Esc** för att stänga.
 
-Inställningarna gäller direkt. Stäng dialogen för att jobba med ljuden. Under synkad uppspelning hörs ett nytt eller importerat ljud på nästa slag. Mellanslag spelar fortfarande ett extra slag direkt. Link styr tempot medan synken är aktiv. Presetbyten ändrar inte sessionens tempo och varje ljud behåller sitt lokala BPM.
+1. Slå på Link i Ableton Live eller Traktor. Öppna inställningsmenyn och slå på **Aktivera Ableton Link**. Kontrollera att minst en annan enhet syns och att tempot stämmer.
+2. Välj **Slagindelning** (**1/4** ger en kick på varje fjärdedel; **1/2**, **1/8** och **1/16** finns också) och vid behov **Quantum** (1–32 slag per takt, standard 4; högerklick återställer till 4).
+3. Slå på **Följ start och stopp** om du vill styra uppspelningen från Live/Traktor (aktivera även Start Stop Sync där). Annars kan du trycka **R** eller **LOOP** för att spela i takt. Lokal start eller stopp stänger av följläget i Kicki.
 
-**Kompensera ljudfördröjning** är på som standard och mäter automatiskt ljudkortets fördröjning via Windows ljudklocka. Om kicken ändå hörs för sent, prova ett negativt värde under **Tidsjustering** (eller stäng av den automatiska kompenseringen om drivrutinen rapporterar fel). Positiva värden fördröjer ljudet. Intervallet är ±50 ms. Link är avstängt när appen startar och finns bara i Windows-prototypen.
+Inställningarna gäller direkt medan menyn är öppen. Under synkad uppspelning hörs ett nytt eller importerat ljud på nästa slag. Mellanslag spelar fortfarande ett extra slag direkt. Link styr tempot medan synken är aktiv. Presetbyten ändrar inte sessionens tempo och varje ljud behåller sitt lokala BPM.
+
+**Auto latens** är på som standard och mäter automatiskt ljudkortets fördröjning via Windows ljudklocka. Dra i reglaget **Tidsjustering** (±50 ms, scrollhjul för ±1 ms, högerklick återställer till 0 ms) för att finjustera eller manuellt överrida fördröjningen — negativa värden spelar tidigare, positiva fördröjer ljudet. I menyn kan du även växla **Ljudkö** (F2) och **Utnivå** (F3). Link är avstängt när appen startar och finns bara i Windows-prototypen.
 
 ## Importera ett ljud från webbsimulatorn
 

@@ -68,8 +68,11 @@ class Playback
                 const double writtenSec = double(totalFramesWritten) / double(sampleRate);
                 const double playedSec = double(pos) / double(clockFreq);
                 const double inFlightUs = (writtenSec - playedSec) * 1e6 - ageUs;
-                if(std::isfinite(inFlightUs) && inFlightUs >= double(padUs) && inFlightUs <= 500000.0)
-                    measuredUs = llround(inFlightUs);
+                // Allow up to 2 ms sampling skew between GetCurrentPadding and GetPosition
+                // before falling back, and clamp the accepted measurement to at least padUs.
+                if(std::isfinite(inFlightUs) && inFlightUs >= double(padUs) - 2000.0
+                   && inFlightUs <= 500000.0)
+                    measuredUs = std::max(padUs, llround(inFlightUs));
             }
         }
         driverLatencyMs = int((measuredUs - padUs + 500) / 1000);
@@ -232,7 +235,11 @@ class Playback
         {
             if(WaitForSingleObject(stop, attempt ? 150 : 0) == WAIT_OBJECT_0)
                 return false;
-            if(OpenStream()) return true;
+            if(OpenStream())
+            {
+                sync.ResetTiming();
+                return true;
+            }
         }
         writeFailed = true;
         return false;
@@ -308,6 +315,12 @@ class Playback
     LinkSync sync;
     void ToggleBuffer() { extraBuffer = !extraBuffer; }
     void ToggleGain() { attenuate = !attenuate; }
+    bool ExtraBuffer() const { return extraBuffer.load(); }
+    void SetExtraBuffer(bool value) { extraBuffer = value; }
+    bool Attenuate() const { return attenuate.load(); }
+    void SetAttenuate(bool value) { attenuate = value; }
+    unsigned NormalMs() const { return normalMs.load(); }
+    unsigned ExtraMs() const { return extraMs.load(); }
     bool AutoLatency() const { return autoLatency.load(); }
     void SetAutoLatency(bool value) { autoLatency = value; }
     int DriverLatencyMs() const { return driverLatencyMs.load(); }

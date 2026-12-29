@@ -12,7 +12,7 @@
 #include "kicki_screen.h"
 #include "audio.h"
 #include "memory.h"
-#include "link_ids.h"
+#include "settings_menu.h"
 
 using namespace Gdiplus;
 namespace
@@ -33,6 +33,7 @@ constexpr DWORD holdMs = 1500;
 float startValue, cv[2]{};
 Playback audio;
 auto& session = audio.sync;
+SettingsMenu settingsMenu;
 
 bool ClockRunning()
 {
@@ -118,8 +119,19 @@ void LoadSound(HWND hwnd,const wchar_t* path)
     }
 }
 
+void CancelPanelInteraction(HWND hwnd)
+{
+    if(drag >= 0 || held >= 0)
+    {
+        drag = held = -1;
+        if(GetCapture() == hwnd) ReleaseCapture();
+    }
+}
+
 void OpenSound(HWND hwnd)
 {
+    CancelPanelInteraction(hwnd);
+    settingsMenu.Close(hwnd);
     if(Previewing())
     {
         pending={};
@@ -155,90 +167,6 @@ void Tempo(int step)
     if(bpm < 30) bpm = 30;
     if(bpm > 300) bpm = 300;
     Edit();
-}
-
-void LinkStatus(HWND dialog)
-{
-    wchar_t status[120];
-    if(session.Enabled())
-        swprintf_s(status,L"Link-enheter: %zu   ·   %.2f BPM",session.Peers(),session.Tempo());
-    else wcscpy_s(status,L"Avstängd");
-    SetDlgItemTextW(dialog,ID_STATUS,status);
-    EnableWindow(GetDlgItem(dialog,ID_FOLLOW),session.Enabled());
-    SetDlgItemTextW(dialog,ID_TRANSPORT,
-        !session.Enabled() ? L"Lokalt tempo från valt ljud" :
-        !session.Follow() ? L"Starta själv med LOOP" :
-        session.Running() ? L"Spelar i takt" : L"Väntar på start från Link");
-    const int latencyMs = audio.DriverLatencyMs();
-    wchar_t latencyLabel[64], currentLabel[64]{};
-    if(latencyMs >= 0)
-        swprintf_s(latencyLabel,L"Kompensera ljudfördröjning (+%d ms)",latencyMs);
-    else wcscpy_s(latencyLabel,L"Kompensera ljudfördröjning");
-    GetDlgItemTextW(dialog,ID_LATENCY,currentLabel,64);
-    if(wcscmp(currentLabel,latencyLabel)!=0)
-        SetDlgItemTextW(dialog,ID_LATENCY,latencyLabel);
-}
-
-INT_PTR CALLBACK LinkDialog(HWND dlg,UINT msg,WPARAM w,LPARAM)
-{
-    switch(msg)
-    {
-        case WM_INITDIALOG:
-            CheckDlgButton(dlg,ID_ENABLE,session.Enabled());
-            CheckDlgButton(dlg,ID_FOLLOW,session.Follow());
-            CheckDlgButton(dlg,ID_LATENCY,audio.AutoLatency());
-            for(auto label : {L"1/2",L"1/4",L"1/8",L"1/16"})
-                SendDlgItemMessageW(dlg,ID_DIVISION,CB_ADDSTRING,0,LPARAM(label));
-            SendDlgItemMessageW(dlg,ID_DIVISION,CB_SETCURSEL,session.Division(),0);
-            SetDlgItemInt(dlg,ID_OFFSET,session.Offset(),TRUE);
-            LinkStatus(dlg);
-            SetTimer(dlg,1,300,nullptr);
-            return TRUE;
-        case WM_TIMER:
-            LinkStatus(dlg);
-            return TRUE;
-        case WM_COMMAND:
-            switch(LOWORD(w))
-            {
-                case ID_ENABLE:
-                    session.Enable(IsDlgButtonChecked(dlg,ID_ENABLE)==BST_CHECKED,Current().bpm);
-                    if(session.Follow()) repeat=false;
-                    Submit();
-                    LinkStatus(dlg);
-                    return TRUE;
-                case ID_FOLLOW:
-                    session.SetFollow(IsDlgButtonChecked(dlg,ID_FOLLOW)==BST_CHECKED);
-                    repeat=false;
-                    Submit();
-                    LinkStatus(dlg);
-                    return TRUE;
-                case ID_DIVISION:
-                    if(HIWORD(w)==CBN_SELCHANGE)
-                        session.SetDivision(int(SendDlgItemMessageW(dlg,ID_DIVISION,CB_GETCURSEL,0,0)));
-                    return TRUE;
-                case ID_LATENCY:
-                    audio.SetAutoLatency(IsDlgButtonChecked(dlg,ID_LATENCY)==BST_CHECKED);
-                    return TRUE;
-                case ID_OFFSET:
-                {
-                    if(HIWORD(w)!=EN_CHANGE) return FALSE;
-                    BOOL valid;
-                    int ms=int(GetDlgItemInt(dlg,ID_OFFSET,&valid,TRUE));
-                    if(valid && ms>=-50 && ms<=50) session.SetOffset(ms);
-                    return TRUE;
-                }
-                case IDCANCEL:
-                case IDOK:
-                    EndDialog(dlg,0);
-                    return TRUE;
-            }
-    }
-    return FALSE;
-}
-
-void ShowLink(HWND hwnd)
-{
-    DialogBoxW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(ID_LINK_DIALOG),hwnd,LinkDialog);
 }
 
 constexpr ARGB ink = 0xff191e22, cream = 0xfff5ecd8, orange = 0xffff6738,
@@ -364,8 +292,7 @@ void Paint(Graphics& g)
     Label(g,L"DEN SYSTEMHOTANDE BASTRUMMAN",166,59,12,ink);
     Box(g,323,20,111,39,ink,6);
     Label(g,Previewing() ? L"AVBRYT" : L"ÖPPNA .kicki",378,39,14,cream);
-    Box(g,440,20,61,39,session.Enabled() ? orange : ink,6);
-    Label(g,L"LINK",470,39,14,session.Enabled() ? black : cream);
+    settingsMenu.DrawButton(g,session.Enabled());
     Box(g,0,79,width,5,orange);
     Box(g,50,100,412,220,black,10);
     Screen oled;
@@ -443,6 +370,7 @@ void Paint(Graphics& g)
     audio.Status(status);
     Label(g,status,256,919,14,grey,false);
     Label(g,L"Mellanslag   Slå     ·     1–6   Ljud     ·     R   Loop     ·     ±   Tempo",256,942,14,grey,false);
+    settingsMenu.DrawMenu(g,audio);
 }
 
 int HitControl(int x, int y)
@@ -513,21 +441,41 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
             if(w==VK_OEM_PLUS || w==VK_ADD) Tempo(1);
             if(w==VK_OEM_MINUS || w==VK_SUBTRACT) Tempo(-1);
             if(l & (1u<<30)) { Submit(); return 0; }
+            if(w==VK_ESCAPE && settingsMenu.IsOpen())
+            {
+                settingsMenu.Close(hwnd);
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return 0;
+            }
             if((w==VK_ESCAPE && Previewing()) || (w=='O' && (GetKeyState(VK_CONTROL)&0x8000)))
             {
                 OpenSound(hwnd);
                 return 0;
             }
-            if(w>='1' && w<='6') Select(hwnd,unsigned(w-'1'));
+            if(w>='1' && w<='6') { CancelPanelInteraction(hwnd); Select(hwnd,unsigned(w-'1')); }
             if(w==VK_SPACE) trigger=true;
             if(w=='R') ToggleLoop();
             if(w==VK_F2) audio.ToggleBuffer();
             if(w==VK_F3) audio.ToggleGain();
-            if(w=='L') { ShowLink(hwnd); return 0; }
+            if(w=='L')
+            {
+                CancelPanelInteraction(hwnd);
+                settingsMenu.Toggle(hwnd);
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return 0;
+            }
             Submit();
             return 0;
         case WM_LBUTTONDOWN:
-            if(x>=440 && x<=501 && y>=20 && y<=59) { ShowLink(hwnd); return 0; }
+            CancelPanelInteraction(hwnd);
+            if(settingsMenu.OnMouseDown(hwnd,x,y,audio,Current().bpm,[](bool clearRepeat){
+                if(clearRepeat) repeat=false;
+                Submit();
+            }))
+            {
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return 0;
+            }
             if(x>=323 && x<=434 && y>=20 && y<=59) { OpenSound(hwnd); return 0; }
             held = PresetAt(x,y);
             if(held>=0)
@@ -552,6 +500,11 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
             return 0;
         case WM_MOUSEMOVE:
             if(!(w & MK_LBUTTON)) return 0;
+            if(settingsMenu.OnMouseMove(x,audio))
+            {
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return 0;
+            }
             if(held>=0 && PresetAt(x,y)!=held) ReleaseCapture();
             if(drag>=0)
             {
@@ -564,6 +517,11 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
             return 0;
         case WM_RBUTTONDOWN:
         {
+            if(settingsMenu.OnRightDown(hwnd,x,y,audio))
+            {
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return 0;
+            }
             const int n=HitControl(x,y);
             if(n<0) return 0;
             Control(n)=n==2 ? Sound().masterDist : n==3 ? Sound().masterTwister : 0;
@@ -572,8 +530,26 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
             Submit();
             return 0;
         }
-        case WM_CAPTURECHANGED: drag=held=-1; return 0;
+        case WM_MOUSEWHEEL:
+        {
+            POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+            ScreenToClient(hwnd,&pt);
+            const int wx = MulDiv(pt.x,width,rect.right ? rect.right : 1);
+            const int wy = MulDiv(pt.y,height,rect.bottom ? rect.bottom : 1);
+            if(settingsMenu.OnWheel(wx,wy,GET_WHEEL_DELTA_WPARAM(w),audio))
+            {
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return 0;
+            }
+            return 0;
+        }
+        case WM_CAPTURECHANGED: drag=held=-1; settingsMenu.CancelDrag(); return 0;
         case WM_LBUTTONUP:
+            if(settingsMenu.OnMouseUp(hwnd))
+            {
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return 0;
+            }
             if(held>=0 && PresetAt(x,y)==held)
             {
                 const int slot=held;
