@@ -35,6 +35,43 @@ Playback audio;
 auto& session = audio.sync;
 SettingsMenu settingsMenu;
 
+struct BackBuffer
+{
+    HDC dc{};
+    HBITMAP bmp{};
+    HGDIOBJ prev{};
+    BYTE* bits{};
+    int w = 0, h = 0;
+
+    void Release()
+    {
+        if(dc && prev) SelectObject(dc, prev);
+        if(bmp) DeleteObject(bmp);
+        if(dc) DeleteDC(dc);
+        dc = nullptr; bmp = nullptr; prev = nullptr; bits = nullptr;
+        w = h = 0;
+    }
+
+    bool Ensure(HDC ref, int cw, int ch)
+    {
+        if(cw <= 0 || ch <= 0) return false;
+        if(dc && w == cw && h == ch) return true;
+        Release();
+        dc = CreateCompatibleDC(ref);
+        if(!dc) return false;
+        BITMAPINFO bi{};
+        bi.bmiHeader = {sizeof(BITMAPINFOHEADER), cw, -ch, 1, 32, BI_RGB};
+        bmp = CreateDIBSection(ref, &bi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
+        if(!bmp || !bits) { Release(); return false; }
+        prev = SelectObject(dc, bmp);
+        if(!prev || prev == HGDI_ERROR) { prev = nullptr; Release(); return false; }
+        w = cw; h = ch;
+        return true;
+    }
+
+    ~BackBuffer() { Release(); }
+} backBuffer;
+
 bool ClockRunning()
 {
     return session.Enabled() && session.Follow() ? session.Running() : repeat;
@@ -285,8 +322,9 @@ void DrawMemoryStatus(Screen& oled)
 void Paint(Graphics& g)
 {
     g.Clear(Color(ink));
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
-    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+    g.SetSmoothingMode(SmoothingModeHighQuality);
+    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
     Box(g,0,0,width,79,cream);
     Label(g,L"Kicki Danielsson",164,29,33,ink);
     Label(g,L"DEN SYSTEMHOTANDE BASTRUMMAN",166,59,12,ink);
@@ -299,13 +337,18 @@ void Paint(Graphics& g)
     DWORD flash;
     oled.Draw(panel,audio.Display(flash));
     DrawMemoryStatus(oled);
-    g.SetSmoothingMode(SmoothingModeNone);
-    SolidBrush dot(mint);
+    static DWORD oledPixels[128 * 64];
     for(int y=0;y<64;y++)
         for(int x=0;x<128;x++)
-            if(oled.pixels[y/8][x] & (1<<(y%8)))
-                g.FillRectangle(&dot,64+3*x,114+3*y,3,3);
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
+            oledPixels[y*128+x] = (oled.pixels[y/8][x] & (1<<(y%8))) ? mint : black;
+    Bitmap oledBmp(128,64,128*4,PixelFormat32bppRGB,reinterpret_cast<BYTE*>(oledPixels));
+    const auto prevInterp = g.GetInterpolationMode();
+    const auto prevOffset = g.GetPixelOffsetMode();
+    g.SetInterpolationMode(InterpolationModeNearestNeighbor);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    g.DrawImage(&oledBmp,RectF(64.f,114.f,384.f,192.f));
+    g.SetInterpolationMode(prevInterp);
+    g.SetPixelOffsetMode(prevOffset);
     const bool lit = GetTickCount()-flash < 100;
     const wchar_t* names[] = {L"PITCH",L"DECAY",L"MASTERDIST",L"TWISTER"};
     const auto& sound = Sound();
@@ -421,19 +464,94 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
             InvalidateRect(hwnd,nullptr,FALSE);
             return 0;
         case WM_ERASEBKGND: return 1;
+        case WM_SIZE:
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
+        case WM_GETMINMAXINFO:
+        {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(l);
+            const UINT dpi = GetDpiForWindow(hwnd);
+            RECT r{0,0,320,MulDiv(320,height,width)};
+            AdjustWindowRectExForDpi(&r,GetWindowLongW(hwnd,GWL_STYLE),FALSE,
+                                     GetWindowLongW(hwnd,GWL_EXSTYLE),dpi ? dpi : GetDpiForSystem());
+            mmi->ptMinTrackSize.x = r.right-r.left;
+            mmi->ptMinTrackSize.y = r.bottom-r.top;
+            return 0;
+        }
+        case WM_SIZING:
+        {
+            auto* rc = reinterpret_cast<RECT*>(l);
+            RECT wr{}, cr{};
+            GetWindowRect(hwnd,&wr);
+            GetClientRect(hwnd,&cr);
+            const int ncW = (wr.right-wr.left)-(cr.right-cr.left);
+            const int ncH = (wr.bottom-wr.top)-(cr.bottom-cr.top);
+            const int minCw = 320, minCh = MulDiv(minCw,height,width);
+            int cw = std::max(minCw,int(rc->right-rc->left)-ncW);
+            int ch = std::max(minCh,int(rc->bottom-rc->top)-ncH);
+            if(w==WMSZ_TOP || w==WMSZ_BOTTOM)
+            {
+                cw = MulDiv(ch,width,height);
+                rc->right = rc->left+cw+ncW;
+            }
+            else if(w==WMSZ_LEFT || w==WMSZ_RIGHT)
+            {
+                ch = MulDiv(cw,height,width);
+                rc->bottom = rc->top+ch+ncH;
+            }
+            else
+            {
+                // Project corner drags onto the fixed aspect line so both
+                // horizontal and vertical corner movement resize smoothly.
+                const double aspect = double(width)/double(height);
+                ch = std::max(minCh,int(std::lround((aspect*cw+ch)/(aspect*aspect+1.0))));
+                cw = MulDiv(ch,width,height);
+                if(w==WMSZ_TOPLEFT || w==WMSZ_BOTTOMLEFT) rc->left = rc->right-cw-ncW;
+                else rc->right = rc->left+cw+ncW;
+                if(w==WMSZ_TOPLEFT || w==WMSZ_TOPRIGHT) rc->top = rc->bottom-ch-ncH;
+                else rc->bottom = rc->top+ch+ncH;
+            }
+            return TRUE;
+        }
+        case WM_DPICHANGED:
+        {
+            const auto* suggested = reinterpret_cast<const RECT*>(l);
+            const UINT dpi = HIWORD(w);
+            RECT r{};
+            AdjustWindowRectExForDpi(&r,GetWindowLongW(hwnd,GWL_STYLE),FALSE,
+                                     GetWindowLongW(hwnd,GWL_EXSTYLE),dpi);
+            const int ncW = r.right-r.left, ncH = r.bottom-r.top;
+            const int minCh = MulDiv(320,height,width);
+            int ch = std::max(minCh,int(suggested->bottom-suggested->top)-ncH);
+            MONITORINFO mi{sizeof(mi)};
+            if(GetMonitorInfoW(MonitorFromRect(suggested,MONITOR_DEFAULTTONEAREST),&mi))
+            {
+                const int availH = (mi.rcWork.bottom-mi.rcWork.top)-ncH;
+                const int availW = (mi.rcWork.right-mi.rcWork.left)-ncW;
+                const int maxCh = std::min(availH,MulDiv(availW,height,width));
+                if(maxCh > 0) ch = std::min(ch,maxCh);
+            }
+            const int cw = MulDiv(ch,width,height);
+            SetWindowPos(hwnd,nullptr,suggested->left,suggested->top,cw+ncW,ch+ncH,
+                         SWP_NOZORDER|SWP_NOACTIVATE);
+            return 0;
+        }
         case WM_PAINT:
         {
             PAINTSTRUCT ps;
             HDC dc = BeginPaint(hwnd,&ps);
-            // Draw once at panel resolution. Let GDI scale the opaque pixels.
-            static DWORD pixels[width * height];
-            Bitmap bitmap(width,height,width*4,PixelFormat32bppRGB,
-                          reinterpret_cast<BYTE*>(pixels));
-            { Graphics g(&bitmap); Paint(g); }
-            BITMAPINFO info{};
-            info.bmiHeader = {sizeof(BITMAPINFOHEADER),width,-height,1,32,BI_RGB};
-            StretchDIBits(dc,0,0,rect.right,rect.bottom,0,0,width,height,
-                          pixels,&info,DIB_RGB_COLORS,SRCCOPY);
+            if(backBuffer.Ensure(dc,rect.right,rect.bottom))
+            {
+                Bitmap bitmap(backBuffer.w,backBuffer.h,backBuffer.w*4,PixelFormat32bppRGB,
+                              backBuffer.bits);
+                {
+                    Graphics g(&bitmap);
+                    g.ScaleTransform(float(backBuffer.w)/float(width),
+                                     float(backBuffer.h)/float(height));
+                    Paint(g);
+                }
+                BitBlt(dc,0,0,backBuffer.w,backBuffer.h,backBuffer.dc,0,0,SRCCOPY);
+            }
             EndPaint(hwnd,&ps);
             return 0;
         }
@@ -566,6 +684,7 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
             return 0;
         case WM_DESTROY:
             Save();
+            backBuffer.Release();
             PostQuitMessage(0);
             return 0;
     }
@@ -575,7 +694,8 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show)
 {
-    SetProcessDPIAware();
+    if(!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+        SetProcessDPIAware();
     winrt::init_apartment(winrt::apartment_type::single_threaded);
     memory.Load();
     ULONG_PTR token;
@@ -587,12 +707,23 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show)
     wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
     wc.lpszClassName=L"KickiSimulator";
     if(!RegisterClassW(&wc)) return 1;
-    const DWORD style=WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
-    RECT work;
-    SystemParametersInfo(SPI_GETWORKAREA,0,&work,0);
-    float scale=fminf(GetSystemMetrics(SM_CYSCREEN)/1000.f,(work.bottom-work.top-60.f)/height);
-    RECT r{0,0,LONG(width*scale),LONG(height*scale)};
-    AdjustWindowRect(&r,style,FALSE);
+    const DWORD style=WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_THICKFRAME;
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
+    const UINT dpi = GetDpiForSystem();
+    RECT frame{};
+    AdjustWindowRectExForDpi(&frame,style,FALSE,0,dpi);
+    const int ncW = frame.right-frame.left, ncH = frame.bottom-frame.top;
+    const float maxFitW = float(std::max(1,int(work.right-work.left)-ncW-20))/float(width);
+    const float maxFitH = float(std::max(1,int(work.bottom-work.top)-ncH-20))/float(height);
+    const float maxFit = fminf(maxFitW,maxFitH);
+    const float minScale = 320.f/float(width);
+    const float target = fminf((dpi/96.f)*1.15f,2.5f);
+    const float scale = fminf(maxFit,fmaxf(minScale,fminf(maxFit,target)));
+    const int cw = std::max(1,int(std::lround(width*scale)));
+    const int ch = MulDiv(cw,height,width);
+    RECT r{0,0,cw,ch};
+    AdjustWindowRectExForDpi(&r,style,FALSE,0,dpi);
     HWND hwnd=CreateWindowW(wc.lpszClassName,L"Kicki Danielsson  /  Patch SM",style,
         CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
     if(!hwnd || !audio.Open())
