@@ -1,9 +1,11 @@
 #pragma once
 #include <avrt.h>
 #include <mmreg.h>
+#include <atomic>
 #include <mutex>
 #include <thread>
 #include "kicki_render.h"
+#include "link_sync.h"
 
 // The UI only shares short snapshots. No GDI work on the audio thread.
 class Playback
@@ -11,6 +13,7 @@ class Playback
     struct Controls
     {
         Panel panel;
+        Settings sound;
         int bpm = 80;
         bool repeat = false, trigger = false;
     };
@@ -20,7 +23,11 @@ class Playback
         float dist, twist;
     };
     static constexpr int frames = 480;
-    static constexpr int count = 5;
+    static constexpr int normal = 5, count = 10;
+    std::atomic<bool> extraBuffer{false}, attenuate{false};
+    std::atomic<unsigned> emptyQueues{0}, overloads{0};
+    std::atomic<bool> writeFailed{false};
+    float gain = 1;
     HWAVEOUT device{};
     HANDLE stop{}, ready{};
     WAVEHDR buffers[count]{};
@@ -34,7 +41,7 @@ class Playback
     DWORD lastHit = 0;
     std::thread worker;
 
-    void Fill(int index)
+    void Fill(int index, unsigned queued)
     {
         Controls c;
         {
@@ -42,23 +49,28 @@ class Playback
             c = controls;
             controls.trigger = false;
         }
-        if(!c.repeat) remaining = 0;
+        const bool linked = sync.BeginBlock(queued * frames,frames);
+        const float target = attenuate ? .5f : 1.f;
+        const float step = (target - gain) / frames;
+        bool overload = false;
+        if(linked || !c.repeat) remaining = 0;
         bool played = false;
         for(int i = 0; i < frames; i += 4)
         {
-            if(c.trigger || (c.repeat && remaining <= 0))
+            const bool pulse = linked ? sync.Tick(i,c.repeat) : c.repeat && remaining <= 0;
+            if(c.trigger || pulse)
             {
                 if(c.trigger) remaining = 0;
                 c.trigger = false;
-                remaining += 2880000.0 / c.bpm;
+                if(!linked) remaining += 2880000.0 / c.bpm;
                 played = true;
                 current = (current + 1) % 16;
                 Hit& h = hits[current];
                 h.dist = c.panel.dist;
                 h.twist = c.panel.twist;
-                h.voice.Trigger(bank[c.panel.slot].sound, c.panel.pitch, c.panel.decay);
+                h.voice.Trigger(c.sound, c.panel.pitch, c.panel.decay);
             }
-            if(c.repeat) remaining -= 4;
+            if(!linked && c.repeat) remaining -= 4;
             float mix[4]{};
             for(auto& hit : hits)
             {
@@ -68,8 +80,15 @@ class Playback
                 for(int j=0; j<4; ++j) mix[j] += l[j];
             }
             for(int j=0; j<4; ++j)
-                samples[index][i+j][0] = samples[index][i+j][1] = mix[j];
+            {
+                gain += step;
+                const float out = mix[j] * gain;
+                if(fabsf(out) >= 1.f) overload = true;
+                samples[index][i+j][0] = samples[index][i+j][1] = out;
+            }
         }
+        gain = target;
+        if(overload) ++overloads;
         std::lock_guard<std::mutex> guard(lock);
         trace = hits[current].voice.scope;
         if(!hits[current].voice.Active()) trace.level = 0;
@@ -81,14 +100,25 @@ class Playback
         DWORD task = 0;
         HANDLE priority = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
         HANDLE events[] = {stop, ready};
-        int next = 0;
+        int next = normal;
         while(WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1)
         {
-            // Several buffers may have completed before this wake-up.
-            while(buffers[next].dwFlags & WHDR_DONE)
+            // Refill in submission order. Shrinking the queue lets it drain
+            // naturally, without discarding any already rendered audio.
+            unsigned queued = 0;
+            for(const auto& b : buffers)
+                if(b.dwFlags & WHDR_INQUEUE) ++queued;
+            if(!queued) ++emptyQueues;
+            const unsigned target = extraBuffer ? count : normal;
+            while(queued < target)
             {
-                Fill(next);
-                if(waveOutWrite(device, &buffers[next], sizeof(WAVEHDR))) break;
+                Fill(next,queued);
+                if(waveOutWrite(device, &buffers[next], sizeof(WAVEHDR)))
+                {
+                    writeFailed = true;
+                    break;
+                }
+                ++queued;
                 next = (next + 1) % count;
             }
         }
@@ -96,10 +126,20 @@ class Playback
     }
 
   public:
-    void Submit(const Panel& panel, int bpm, bool repeat, bool trigger)
+    LinkSync sync;
+    void ToggleBuffer() { extraBuffer = !extraBuffer; SetEvent(ready); }
+    void ToggleGain() { attenuate = !attenuate; }
+    void Status(wchar_t (&text)[128]) const
+    {
+        if(writeFailed) wcscpy_s(text,L"Ljudfel vid skrivning. Starta om Kicki.");
+        else swprintf_s(text,L"F2  %d ms    ·    F3  %s dB    ·    Tom kö  %u    ·    Överstyrning  %u",
+                        extraBuffer ? 100 : 50, attenuate ? L"−6" : L"0",
+                        emptyQueues.load(),overloads.load());
+    }
+    void Submit(const Panel& panel, const Settings& sound, int bpm, bool repeat, bool trigger)
     {
         std::lock_guard<std::mutex> guard(lock);
-        controls = {panel, bpm, repeat, trigger || controls.trigger};
+        controls = {panel, sound, bpm, repeat, trigger || controls.trigger};
     }
 
     Scope Display(DWORD& flash)
@@ -124,7 +164,7 @@ class Playback
             buffers[i].lpData = reinterpret_cast<char*>(samples[i]);
             buffers[i].dwBufferLength = sizeof samples[i];
             if(waveOutPrepareHeader(device, &buffers[i], sizeof(WAVEHDR))
-               || waveOutWrite(device, &buffers[i], sizeof(WAVEHDR))) return false;
+               || (i<normal && waveOutWrite(device, &buffers[i], sizeof(WAVEHDR)))) return false;
         }
         worker = std::thread(&Playback::Run, this);
         return waveOutRestart(device) == MMSYSERR_NOERROR;

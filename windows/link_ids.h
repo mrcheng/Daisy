@@ -1,0 +1,7 @@
+#define ID_LINK_DIALOG 200
+#define ID_ENABLE 201
+#define ID_FOLLOW 202
+#define ID_STATUS 203
+#define ID_DIVISION 204
+#define ID_OFFSET 205
+#define ID_TRANSPORT 206

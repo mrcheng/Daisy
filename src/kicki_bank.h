@@ -37,8 +37,8 @@ struct Preset { const char* name; Settings sound; };
 constexpr Preset bank[] = {
     {"Soda", {40.0f, 186.0f, 0.045f, 0.007f, 0.07f, 0.75f, 0.12f, 790.0f, 0.78f, 1.0f, 1.0f, true, 0.02f, true, 0.01f, true, 0.04f, true, true, 0.07f, true, true, 4.0f, 0.006f, 0.35f, 0.22f, 0.3f, 0.32f, 0.7f, 80.0f}},
     {"Wiks", {52.0f, 132.0f, 0.055f, 0.004f, 0.28f, 0.12f, 0.08f, 960.0f, 0.52f, 0.85f, 0.85f, true, 0.08f, false, 0.18f, false, 0.08f, true, false, 0.14f, true, true, 3.2f, 0.01f, 0.28f, 0.18f, 0.24f, 0.24f, 0.68f, 92.0f}},
-    {"Cain", {36.0f, 208.0f, 0.035f, 0.002f, 0.16f, 0.02f, 0.055f, 1450.0f, 0.68f, 1.45f, 1.35f, true, 0.24f, true, 0.22f, true, 0.1f, true, true, 0.18f, false, true, 6.5f, 0.003f, 0.48f, 0.16f, 0.46f, 0.52f, 0.62f, 128.0f}},
-    {"Mejje", {64.0f, 82.0f, 0.085f, 0.012f, 0.42f, 0.18f, 0.18f, 520.0f, 0.44f, 0.42f, 0.0f, false, 0.06f, false, 0.08f, false, 0.05f, true, true, 0.05f, true, false, 2.4f, 0.018f, 0.22f, 0.36f, 0.18f, 0.14f, 0.72f, 72.0f}},
+    {"Cain", {32.0f, 156.0f, 0.07f, 0.002f, 0.16f, 0.02f, 0.055f, 830.0f, 0.49f, 0.14f, 0.55f, true, 0.08f, false, 0.2f, true, 0.75f, false, false, 0.21f, false, true, 4.4f, 0.034f, 0.17f, 0.09f, 0.48f, 0.14f, 0.62f, 128.0f}},
+    {"Mejje", {64.0f, 82.0f, 0.085f, 0.012f, 0.42f, 0.18f, 0.18f, 520.0f, 0.44f, 0.42f, 0.0f, false, 0.06f, false, 0.08f, false, 0.05f, true, true, 0.05f, true, true, 2.4f, 0.018f, 0.22f, 0.36f, 0.18f, 0.14f, 0.72f, 72.0f}},
     {"Roew", {44.0f, 170.0f, 0.12f, 0.006f, 0.62f, 0.08f, 0.24f, 680.0f, 0.82f, 1.15f, 1.1f, false, 0.12f, true, 0.26f, false, 0.07f, true, false, 0.2f, false, true, 5.0f, 0.012f, 0.42f, 0.31f, 0.34f, 0.38f, 0.64f, 105.0f}},
     {"Näbbaz", {74.0f, 46.0f, 0.025f, 0.001f, 0.09f, 0.0f, 0.025f, 2300.0f, 0.28f, 1.8f, 1.6f, true, 0.32f, true, 0.16f, true, 0.22f, false, true, 0.1f, true, true, 8.0f, 0.002f, 0.55f, 0.09f, 0.62f, 0.68f, 0.55f, 150.0f}},
 };

@@ -799,34 +799,34 @@
             {
                 name: "Cain",
                 settings: {
-                    baseFreq: 36,
-                    pitchAmount: 208,
-                    pitchDecay: 0.035,
+                    baseFreq: 32,
+                    pitchAmount: 156,
+                    pitchDecay: 0.07,
                     attack: 0.002,
                     ampDecay: 0.16,
                     sustain: 0.02,
                     release: 0.055,
-                    cutoff: 1450,
-                    resonance: 0.68,
-                    masterDist: 1.45,
-                    masterTwister: 1.35,
+                    cutoff: 830,
+                    resonance: 0.49,
+                    masterDist: 0.14,
+                    masterTwister: 0.55,
                     simpleClipOn: true,
-                    simpleClipDrive: 0.24,
-                    overdriveOn: true,
-                    overdriveDrive: 0.22,
+                    simpleClipDrive: 0.08,
+                    overdriveOn: false,
+                    overdriveDrive: 0.2,
                     wavefolderOn: true,
-                    wavefolderDrive: 0.1,
-                    saturationOn: true,
-                    saturationPost: true,
-                    saturationDrive: 0.18,
+                    wavefolderDrive: 0.75,
+                    saturationOn: false,
+                    saturationPost: false,
+                    saturationDrive: 0.21,
                     twisterPost: false,
                     twisterOn: true,
-                    twisterRatio: 6.5,
-                    twisterAttack: 0.003,
-                    twisterPull: 0.48,
-                    twisterRecovery: 0.16,
-                    twisterAccent: 0.46,
-                    twisterStruggle: 0.52,
+                    twisterRatio: 4.4,
+                    twisterAttack: 0.034,
+                    twisterPull: 0.17,
+                    twisterRecovery: 0.09,
+                    twisterAccent: 0.48,
+                    twisterStruggle: 0.14,
                     gain: 0.62,
                     bpm: 128,
                 },
@@ -855,7 +855,7 @@
                     saturationPost: true,
                     saturationDrive: 0.05,
                     twisterPost: true,
-                    twisterOn: false,
+                    twisterOn: true,
                     twisterRatio: 2.4,
                     twisterAttack: 0.018,
                     twisterPull: 0.22,
@@ -2672,6 +2672,10 @@
 
         Object.values(controls).forEach((control) => {
             control.addEventListener("input", () => {
+                // Moving the master also enables Twister on older saved presets.
+                if(control === controls.masterTwister && value("masterTwister") > 0) {
+                    toggles.twisterOn.checked = true;
+                }
                 state.distMaster = value("masterDist");
                 updateReadouts();
                 updateFirmwareValues();

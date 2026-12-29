@@ -62,3 +62,9 @@ Stiftvalen nedan används i [patch.cpp](../../src/patch.cpp). Kontrollera dem mo
 | Sex knappar | D2–D7 till GND via varsin knapp, interna pullup-motstånd och avstudsning i kod. Reservera stiften från SD-kortsfunktionen |
 
 Jämför med [libDaisys kortdefinition](../../libDaisy/src/daisy_patch_sm.h) och [Electro-Smiths referensschema](https://daisy.nyc3.cdn.digitaloceanspaces.com/products/patch-init/patch_init_schematic.pdf).
+
+### Planerad utbyggnad med Pitch och Decay
+
+Windows-simulatorn har fyra rattar. För motsvarande panel behövs totalt fyra linjära B10K-potentiometrar. Två extra räcker utöver de två i beställningen. Varje potentiometer får GND och A6 (+5 V) på ytterbenen och en egen analog ingång på mittbenet. Inga extra motstånd behövs för dessa rattar. Låt CV-jacken på C5 och C4 vara separata från rattarna.
+
+Pitch- och Decay-rattarna samt permanent presetminne återstår att implementera i Patch SM-firmwaren. Kontrollera kanalordningen i libDaisys ADC-tabell innan du väljer de två nya stiften.

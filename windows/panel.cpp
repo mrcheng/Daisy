@@ -1,26 +1,232 @@
 #define NOMINMAX
+#include <winsock2.h>
 #include <windows.h>
 #include <windowsx.h>
+#include <commdlg.h>
+#include <shellapi.h>
 #include <mmsystem.h>
 #include <gdiplus.h>
+#include <algorithm>
 #include <cmath>
 #include <cwchar>
 #include "kicki_screen.h"
 #include "audio.h"
+#include "memory.h"
+#include "link_ids.h"
 
 using namespace Gdiplus;
 namespace
 {
-constexpr int width = 512, height = 738;
+constexpr int width = 512, height = 964;
+Memory memory;
+kicki_file::Drum pending;
+SoundMemory audition;
+bool Previewing() { return !pending.json.empty(); }
+SoundMemory& Current() { return Previewing() ? audition : memory.slots[memory.active]; }
+const Settings& Sound() { return Previewing() ? pending.sound : memory.drums[memory.active].sound; }
 Panel panel;
-bool repeat, trigger;
-int bpm = int(bank[0].sound.bpm), drag = -1, startY;
-float startValue;
+bool repeat, trigger, dirty, failed;
+int drag = -1, startY, held = -1;
+DWORD holdStart, lastEdit;
+ULONGLONG savedUntil;
+constexpr DWORD holdMs = 1500;
+float startValue, cv[2]{};
 Playback audio;
+auto& session = audio.sync;
+
+bool ClockRunning()
+{
+    return session.Enabled() && session.Follow() ? session.Running() : repeat;
+}
+
+void ToggleLoop()
+{
+    if(session.Enabled() && session.Follow())
+    {
+        repeat = !session.Running();
+        session.SetFollow(false);
+    }
+    else repeat = !repeat;
+}
+
+void Save()
+{
+    if(!dirty) return;
+    failed = !memory.Save();
+    savedUntil = failed ? 0 : GetTickCount64() + 550;
+    dirty = failed;
+    lastEdit = GetTickCount();
+}
+
+void Edit()
+{
+    if(Previewing()) return;
+    dirty = true;
+    lastEdit = GetTickCount();
+}
+
 void Submit()
 {
-    audio.Submit(panel,bpm,repeat,trigger);
+    const auto& s = Current();
+    panel.slot = memory.active;
+    panel.dist = s.dist;
+    panel.twist = s.twist;
+    panel.pitch = fminf(1, fmaxf(-1, s.pitch + cv[0]));
+    panel.decay = fminf(1, fmaxf(-1, s.decay + cv[1]));
+    auto sound = Sound();
+    if(s.twist>0 && sound.masterTwister!=s.twist) sound.twisterOn=true;
+    audio.Submit(panel,sound,s.bpm,repeat,trigger);
     trigger=false;
+}
+
+void Select(HWND hwnd,unsigned i)
+{
+    if(Previewing())
+    {
+        wchar_t name[16], prompt[120];
+        MultiByteToWideChar(CP_UTF8,0,bank[i].name,-1,name,16);
+        swprintf_s(prompt,L"Ersätta ljudet på plats %u (%s) med det importerade ljudet?",i+1,name);
+        if(MessageBoxW(hwnd,prompt,L"Kicki · Spara ljud",
+                       MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES) return;
+        memory.Import(i,pending);
+        memory.slots[i]=audition;
+        pending={};
+    }
+    memory.active = i;
+    Edit();
+    Save();
+    trigger = !session.Enabled() || !ClockRunning();
+}
+
+void LoadSound(HWND hwnd,const wchar_t* path)
+{
+    try
+    {
+        auto drum=kicki_file::Load(path);
+        Save();
+        pending=std::move(drum);
+        audition=SoundMemory::From(pending.sound);
+        if(!session.Enabled()) repeat=false;
+        trigger=!session.Enabled() || !ClockRunning();
+        Submit();
+    }
+    catch(const winrt::hresult_error&)
+    {
+        MessageBoxW(hwnd,L"Välj ett enskilt ljud från webbsimulatorns Export slot. "
+                         L"Filen måste vara en giltig .kicki-fil med alla ljudvärden.",
+                    L"Kicki · Kunde inte läsa ljudet",MB_ICONWARNING);
+    }
+}
+
+void OpenSound(HWND hwnd)
+{
+    if(Previewing())
+    {
+        pending={};
+        if(!session.Enabled()) repeat=false;
+        Submit();
+        return;
+    }
+    wchar_t file[32768]{};
+    OPENFILENAMEW dialog{sizeof(dialog)};
+    dialog.hwndOwner=hwnd;
+    dialog.lpstrFilter=L"Kicki-ljud (*.kicki)\0*.kicki\0";
+    dialog.lpstrFile=file;
+    dialog.nMaxFile=32768;
+    dialog.Flags=OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST;
+    if(GetOpenFileNameW(&dialog)) LoadSound(hwnd,file);
+}
+
+float& Control(int n)
+{
+    auto& s = Current();
+    if(n == 0) return s.pitch;
+    if(n == 1) return s.decay;
+    if(n == 2) return s.dist;
+    if(n == 3) return s.twist;
+    return cv[n - 4];
+}
+
+void Tempo(int step)
+{
+    if(session.Enabled()) return;
+    int& bpm = Current().bpm;
+    bpm += step;
+    if(bpm < 30) bpm = 30;
+    if(bpm > 300) bpm = 300;
+    Edit();
+}
+
+void LinkStatus(HWND dialog)
+{
+    wchar_t status[120];
+    if(session.Enabled())
+        swprintf_s(status,L"Link-enheter: %zu   ·   %.2f BPM",session.Peers(),session.Tempo());
+    else wcscpy_s(status,L"Avstängd");
+    SetDlgItemTextW(dialog,ID_STATUS,status);
+    EnableWindow(GetDlgItem(dialog,ID_FOLLOW),session.Enabled());
+    SetDlgItemTextW(dialog,ID_TRANSPORT,
+        !session.Enabled() ? L"Lokalt tempo från valt ljud" :
+        !session.Follow() ? L"Starta själv med LOOP" :
+        session.Running() ? L"Spelar i takt" : L"Väntar på start från Link");
+}
+
+INT_PTR CALLBACK LinkDialog(HWND dlg,UINT msg,WPARAM w,LPARAM)
+{
+    switch(msg)
+    {
+        case WM_INITDIALOG:
+            CheckDlgButton(dlg,ID_ENABLE,session.Enabled());
+            CheckDlgButton(dlg,ID_FOLLOW,session.Follow());
+            for(auto label : {L"1/2",L"1/4",L"1/8",L"1/16"})
+                SendDlgItemMessageW(dlg,ID_DIVISION,CB_ADDSTRING,0,LPARAM(label));
+            SendDlgItemMessageW(dlg,ID_DIVISION,CB_SETCURSEL,session.Division(),0);
+            SetDlgItemInt(dlg,ID_OFFSET,session.Offset(),TRUE);
+            LinkStatus(dlg);
+            SetTimer(dlg,1,300,nullptr);
+            return TRUE;
+        case WM_TIMER:
+            LinkStatus(dlg);
+            return TRUE;
+        case WM_COMMAND:
+            switch(LOWORD(w))
+            {
+                case ID_ENABLE:
+                    session.Enable(IsDlgButtonChecked(dlg,ID_ENABLE)==BST_CHECKED,Current().bpm);
+                    if(session.Follow()) repeat=false;
+                    Submit();
+                    LinkStatus(dlg);
+                    return TRUE;
+                case ID_FOLLOW:
+                    session.SetFollow(IsDlgButtonChecked(dlg,ID_FOLLOW)==BST_CHECKED);
+                    repeat=false;
+                    Submit();
+                    LinkStatus(dlg);
+                    return TRUE;
+                case ID_DIVISION:
+                    if(HIWORD(w)==CBN_SELCHANGE)
+                        session.SetDivision(int(SendDlgItemMessageW(dlg,ID_DIVISION,CB_GETCURSEL,0,0)));
+                    return TRUE;
+                case ID_OFFSET:
+                {
+                    if(HIWORD(w)!=EN_CHANGE) return FALSE;
+                    BOOL valid;
+                    int ms=int(GetDlgItemInt(dlg,ID_OFFSET,&valid,TRUE));
+                    if(valid && ms>=-50 && ms<=50) session.SetOffset(ms);
+                    return TRUE;
+                }
+                case IDCANCEL:
+                case IDOK:
+                    EndDialog(dlg,0);
+                    return TRUE;
+            }
+    }
+    return FALSE;
+}
+
+void ShowLink(HWND hwnd)
+{
+    DialogBoxW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(ID_LINK_DIALOG),hwnd,LinkDialog);
 }
 
 constexpr ARGB ink = 0xff191e22, cream = 0xfff5ecd8, orange = 0xffff6738,
@@ -69,6 +275,73 @@ void Dial(Graphics& g,int x,int y,float value)
     g.DrawLine(&pointer,point(value/2,13),point(value/2,35));
 }
 
+constexpr int jackY = 758;
+int JackX(int i) { return 73 + 122*i; }
+int DialX(int i) { return i%2 ? 372 : 140; }
+int DialY(int i) { return i<2 ? 384 : 536; }
+
+void Jack(Graphics& g,int i, bool lit)
+{
+    const int x=JackX(i), y=jackY;
+    const bool patched = (i==1 || i==2) && cv[i-1]!=0;
+    ARGB color = i==1 ? mint : orange;
+    SolidBrush shadow(black), chrome(0xffc7c7be), dark(0xff31373b), accent(color);
+    g.FillEllipse(&shadow,x-29,y-26,58,58);
+    PointF nut[6];
+    for(int k=0;k<6;k++)
+        nut[k]=PointF(x+28*cosf(k*1.047198f),y+28*sinf(k*1.047198f));
+    LinearGradientBrush metal(Point(x-15,y-21),Point(x+14,y+23),
+                              Color(0xfffaf5e8),Color(0xff797f83));
+    g.FillPolygon(&metal,nut,6);
+    g.FillEllipse(&dark,x-21,y-21,42,42);
+    g.FillEllipse(&chrome,x-17,y-17,34,34);
+    g.FillEllipse(&shadow,x-13,y-13,26,26);
+    if(patched)
+    {
+        g.FillEllipse(&accent,x-14,y-14,28,28);
+        g.FillEllipse(&dark,x-8,y-8,16,16);
+        g.FillEllipse(&accent,x-5,y-5,10,10);
+    }
+    if(lit && (i==0 || i==3))
+    {
+        Pen ring(color,3);
+        g.DrawEllipse(&ring,x-30,y-30,60,60);
+    }
+}
+
+void DrawMemoryStatus(Screen& oled)
+{
+    if(Previewing())
+    {
+        for(int x=0; x<66; ++x) oled.pixels[0][x]=0;
+        oled.Text(1,0,"PREVIEW");
+    }
+    // Reserve the top-right corner beside the level meter.
+    for(int x=121; x<128; ++x) oled.pixels[0][x]=0;
+    if(failed)
+        oled.Text(122,0,"!");
+    else if(GetTickCount64() < savedUntil)
+    {
+        for(int x=-2; x<=2; ++x)
+            for(int y=-2; y<=2; ++y)
+                if(x*x+y*y<=5) oled.Dot(125+x,3+y);
+    }
+
+    if(held<0 || Previewing()) return;
+    const DWORD elapsed = GetTickCount()-holdStart;
+    if(elapsed<150) return; // Avoid flicker on short preset taps.
+    // The held button can belong to a different preset than the playing one.
+    for(int x=0; x<128; ++x)
+    {
+        oled.pixels[7][x]=0;
+        oled.pixels[6][x]&=0x1f;
+    }
+    oled.Text(1,54,"RESET");
+    oled.Text(42,54,bank[held].name);
+    const int filled = int(128 * std::min(elapsed,holdMs) / holdMs);
+    for(int x=0; x<filled; ++x) oled.Dot(x,63);
+}
+
 void Paint(Graphics& g)
 {
     g.Clear(Color(ink));
@@ -77,13 +350,16 @@ void Paint(Graphics& g)
     Box(g,0,0,width,79,cream);
     Label(g,L"Kicki Danielsson",164,29,33,ink);
     Label(g,L"DEN SYSTEMHOTANDE BASTRUMMAN",166,59,12,ink);
-    Box(g,394,22,81,35,ink,6);
-    Label(g,L"KD  /  01",435,39,14,cream);
+    Box(g,323,20,111,39,ink,6);
+    Label(g,Previewing() ? L"AVBRYT" : L"ÖPPNA .kicki",378,39,14,cream);
+    Box(g,440,20,61,39,session.Enabled() ? orange : ink,6);
+    Label(g,L"LINK",470,39,14,session.Enabled() ? black : cream);
     Box(g,0,79,width,5,orange);
     Box(g,50,100,412,220,black,10);
     Screen oled;
     DWORD flash;
     oled.Draw(panel,audio.Display(flash));
+    DrawMemoryStatus(oled);
     g.SetSmoothingMode(SmoothingModeNone);
     SolidBrush dot(mint);
     for(int y=0;y<64;y++)
@@ -91,68 +367,85 @@ void Paint(Graphics& g)
             if(oled.pixels[y/8][x] & (1<<(y%8)))
                 g.FillRectangle(&dot,64+3*x,114+3*y,3,3);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
-    Dial(g,140,388,panel.dist);
-    Dial(g,372,388,panel.twist);
-    Label(g,L"MASTERDIST",140,450,14);
-    Label(g,L"TWISTER",372,450,14);
-    Box(g,249,380,14,14,GetTickCount()-flash < 100 ? orange : 0xff642e24,7);
-    Box(g,24,475,464,1,0xff444b50);
-    for(unsigned i=0;i<6;++i)
+    const bool lit = GetTickCount()-flash < 100;
+    const wchar_t* names[] = {L"PITCH",L"DECAY",L"MASTERDIST",L"TWISTER"};
+    const auto& sound = Sound();
+    for(int i=0;i<4;i++)
+    {
+        const int x=DialX(i), y=DialY(i);
+        Dial(g,x,y,Control(i)+(i<2 ? 1 : 0));
+        Label(g,names[i],x,y+52,14);
+        wchar_t value[32];
+        if(i==0) swprintf_s(value,L"%.1f Hz",sound.baseFreq*exp2f(panel.pitch));
+        else if(i==1) swprintf_s(value,L"%.0f ms",1000*sound.ampDecay*exp2f(2*panel.decay));
+        else swprintf_s(value,L"%.2f×",Control(i));
+        Label(g,value,x,y+72,15,i<2 && cv[i]!=0 ? (i==0 ? mint : orange) : grey);
+    }
+    Box(g,249,450,14,14,lit ? orange : 0xff642e24,7);
+    Box(g,24,624,464,1,0xff444b50);
+    Label(g,Previewing() ? L"VÄLJ PLATS FÖR ATT SPARA" : L"MEMORY",
+          256,642,13,Previewing() ? mint : grey);
+    for(int i=0;i<6;++i)
     {
         int x = 25+i*78;
-        bool selected = i==panel.slot;
-        Box(g,x,493,71,48,selected ? orange : 0xff343b40,6);
+        bool selected = !Previewing() && i==int(panel.slot);
+        Box(g,x,658,71,44,selected ? orange : 0xff343b40,6);
+        if(!memory.drums[i].json.empty()) Box(g,x+32,695,7,3,selected ? black : mint);
         wchar_t name[16];
         MultiByteToWideChar(CP_UTF8,0,bank[i].name,-1,name,16);
-        Label(g,name,x+36,517,15,selected ? black : cream);
+        Label(g,name,x+36,679,15,selected ? black : cream);
     }
-    for(int i=0;i<2;++i)
+    const wchar_t* ports[]={L"TRIG",L"PITCH CV",L"DECAY CV",L"OUT"};
+    for(int i=0;i<4;++i)
     {
-        int x = 30 + i * 238;
-        float cv = i ? panel.decay : panel.pitch;
-        Label(g,i ? L"CV2   DECAY" : L"CV1   PITCH",x+46,568,13,grey);
-        wchar_t volts[20];
-        swprintf_s(volts,L"%+.2f V",cv*5);
-        Label(g,volts,x+180,568,13,cream);
-        Box(g,x,590,214,4,0xff586369);
-        Box(g,x+105,585,3,14,grey);
-        Box(g,x+101+int(107*cv),583,12,18,orange,3);
+        int x=JackX(i);
+        Jack(g,i,lit);
+        Label(g,ports[i],x,805,14,i==1 ? mint : i==2 ? orange : cream);
+        if(i==1 || i==2)
+        {
+            wchar_t volts[20];
+            swprintf_s(volts,L"%+.2f V",cv[i-1]*5);
+            Label(g,volts,x,825,14,grey);
+        }
     }
-    Box(g,24,622,135,58,orange,7);
-    Label(g,L"TRIG",91,651,18,black);
-    Box(g,169,622,128,58,repeat ? mint : 0xff343b40,7);
-    Label(g,repeat ? L"STOPP" : L"LOOP",233,651,16,repeat ? ink : cream);
-    Box(g,307,622,181,58,black,7);
+    Box(g,24,844,135,52,orange,7);
+    Label(g,L"TRIG",91,870,18,black);
+    const bool playing = ClockRunning();
+    Box(g,169,844,128,52,playing ? mint : 0xff343b40,7);
+    Label(g,playing ? L"STOPP" : L"LOOP",233,870,16,playing ? ink : cream);
+    Box(g,307,844,181,52,black,7);
     wchar_t tempo[24];
-    swprintf_s(tempo,L"%d BPM",bpm);
-    Label(g,L"−",327,650,21,orange);
-    Label(g,tempo,397,651,16);
-    Label(g,L"+",468,650,21,orange);
-    Label(g,L"Mellanslag   Slå     ·     1–6   Ljud     ·     R   Loop     ·     ±   Tempo",256,709,14,grey,false);
+    if(session.Enabled())
+    {
+        swprintf_s(tempo,L"LINK   %.2f BPM",session.Tempo());
+        Label(g,tempo,397,870,16,session.Peers() ? mint : grey);
+    }
+    else
+    {
+        swprintf_s(tempo,L"%d BPM",Current().bpm);
+        Label(g,L"−",327,870,21,orange);
+        Label(g,tempo,397,870,16);
+        Label(g,L"+",468,870,21,orange);
+    }
+    wchar_t status[128];
+    audio.Status(status);
+    Label(g,status,256,919,14,grey,false);
+    Label(g,L"Mellanslag   Slå     ·     1–6   Ljud     ·     R   Loop     ·     ±   Tempo",256,942,14,grey,false);
 }
 
-void Select(unsigned i)
+int HitControl(int x, int y)
 {
-    panel.Select(i);
-    bpm = int(bank[i].sound.bpm);
-    trigger = true;
+    for(int i=0;i<4;++i)
+        if(abs(x-DialX(i))<58 && abs(y-DialY(i))<55) return i;
+    for(int i=1;i<=2;++i)
+        if(abs(x-JackX(i))<48 && y>=720 && y<836) return 3+i;
+    return -1;
 }
 
-void Toggle()
+int PresetAt(int x,int y)
 {
-    repeat = !repeat;
-}
-
-void Tempo(int step)
-{
-    bpm += step;
-    if(bpm < 40) bpm = 40;
-    if(bpm > 240) bpm = 240;
-}
-
-float& Control(int n)
-{
-    return n==0 ? panel.dist : n==1 ? panel.twist : n==2 ? panel.pitch : panel.decay;
+    if(y<658 || y>=702 || x<25 || x>=487 || (x-25)%78>=71) return -1;
+    return (x-25)/78;
 }
 
 LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
@@ -163,7 +456,28 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
     const int y = MulDiv(GET_Y_LPARAM(l),height,rect.bottom ? rect.bottom : 1);
     switch(msg)
     {
+        case WM_DROPFILES:
+        {
+            auto drop=reinterpret_cast<HDROP>(w);
+            wchar_t path[32768]{};
+            if(DragQueryFileW(drop,0xffffffff,nullptr,0)==1)
+                DragQueryFileW(drop,0,path,32768);
+            DragFinish(drop);
+            if(*path) LoadSound(hwnd,path);
+            else MessageBoxW(hwnd,L"Släpp en fil i taget.",L"Kicki",MB_ICONINFORMATION);
+            return 0;
+        }
         case WM_TIMER:
+            if(!Previewing() && held>=0 && GetTickCount()-holdStart>=holdMs)
+            {
+                memory.Reset(held);
+                held = -1;
+                ReleaseCapture();
+                Edit();
+                Save();
+                Submit();
+            }
+            if(dirty && GetTickCount()-lastEdit >= (failed ? 3000u : 300u)) Save();
             InvalidateRect(hwnd,nullptr,FALSE);
             return 0;
         case WM_ERASEBKGND: return 1;
@@ -187,43 +501,83 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
             if(w==VK_OEM_PLUS || w==VK_ADD) Tempo(1);
             if(w==VK_OEM_MINUS || w==VK_SUBTRACT) Tempo(-1);
             if(l & (1u<<30)) { Submit(); return 0; }
-            if(w>='1' && w<='6') Select(unsigned(w-'1'));
+            if((w==VK_ESCAPE && Previewing()) || (w=='O' && (GetKeyState(VK_CONTROL)&0x8000)))
+            {
+                OpenSound(hwnd);
+                return 0;
+            }
+            if(w>='1' && w<='6') Select(hwnd,unsigned(w-'1'));
             if(w==VK_SPACE) trigger=true;
-            if(w=='R') Toggle();
+            if(w=='R') ToggleLoop();
+            if(w==VK_F2) audio.ToggleBuffer();
+            if(w==VK_F3) audio.ToggleGain();
+            if(w=='L') { ShowLink(hwnd); return 0; }
             Submit();
             return 0;
         case WM_LBUTTONDOWN:
-            if(y>=493 && y<=541 && x>=25 && x<487) Select((x-25)/78);
-            if(y>=622 && y<=680)
+            if(x>=440 && x<=501 && y>=20 && y<=59) { ShowLink(hwnd); return 0; }
+            if(x>=323 && x<=434 && y>=20 && y<=59) { OpenSound(hwnd); return 0; }
+            held = PresetAt(x,y);
+            if(held>=0)
+            {
+                holdStart=GetTickCount();
+                SetCapture(hwnd);
+                return 0;
+            }
+            if(abs(x-JackX(0))<34 && abs(y-jackY)<34) trigger=true;
+            if(y>=844 && y<=896)
             {
                 if(x>=24 && x<159) trigger=true;
-                if(x>=169 && x<297) Toggle();
+                if(x>=169 && x<297) ToggleLoop();
                 if(x>=307 && x<354) Tempo(-1);
                 if(x>=441 && x<=488) Tempo(1);
             }
-            if(y>=332 && y<=447 && abs(x-(x<256 ? 140 : 372))<60)
-                drag = x<256 ? 0 : 1;
-            if(y>=572 && y<=610) drag = x<256 ? 2 : 3;
+            drag=HitControl(x,y);
             if(drag<0) { Submit(); return 0; }
             startValue=Control(drag);
             startY=y;
             SetCapture(hwnd);
-            [[fallthrough]];
+            return 0;
         case WM_MOUSEMOVE:
+            if(!(w & MK_LBUTTON)) return 0;
+            if(held>=0 && PresetAt(x,y)!=held) ReleaseCapture();
             if(drag>=0)
             {
-                float v = drag<2 ? startValue+(startY-y)/85.f : (x-(drag==2?137:375))/107.f;
-                Control(drag)=drag<2 ? fminf(2,fmaxf(0,v)) : fminf(1,fmaxf(-1,v));
+                float v = startValue+(startY-y)/90.f;
+                const float offset = drag==2 || drag==3 ? 1.f : 0.f;
+                Control(drag)=roundf(100*fminf(offset+1,fmaxf(offset-1,v)))/100;
+                if(drag<4) Edit();
                 Submit();
             }
             return 0;
         case WM_RBUTTONDOWN:
-            if(y>=550 && y<=610) Control(x<256?2:3)=0;
+        {
+            const int n=HitControl(x,y);
+            if(n<0) return 0;
+            Control(n)=n==2 ? Sound().masterDist : n==3 ? Sound().masterTwister : 0;
+            if(n<4) Edit();
+            Save();
             Submit();
             return 0;
-        case WM_CAPTURECHANGED: drag=-1; return 0;
-        case WM_LBUTTONUP: ReleaseCapture(); return 0;
+        }
+        case WM_CAPTURECHANGED: drag=held=-1; return 0;
+        case WM_LBUTTONUP:
+            if(held>=0 && PresetAt(x,y)==held)
+            {
+                const int slot=held;
+                held=-1;
+                ReleaseCapture();
+                Select(hwnd,slot);
+                Submit();
+            }
+            ReleaseCapture();
+            Save();
+            return 0;
+        case WM_ENDSESSION:
+            if(w) Save();
+            return 0;
         case WM_DESTROY:
+            Save();
             PostQuitMessage(0);
             return 0;
     }
@@ -234,6 +588,8 @@ LRESULT CALLBACK Window(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show)
 {
     SetProcessDPIAware();
+    winrt::init_apartment(winrt::apartment_type::single_threaded);
+    memory.Load();
     ULONG_PTR token;
     GdiplusStartupInput input;
     if(GdiplusStartup(&token,&input,nullptr)!=Ok) return 1;
@@ -256,6 +612,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show)
         MessageBoxW(nullptr,L"Kunde inte öppna ljudutgången i Windows.",L"Kicki",MB_ICONERROR);
         return 1;
     }
+    DragAcceptFiles(hwnd,TRUE);
+    Submit();
     SetTimer(hwnd,1,33,nullptr);
     ShowWindow(hwnd,show);
     MSG msg;

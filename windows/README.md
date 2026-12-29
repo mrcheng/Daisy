@@ -7,15 +7,50 @@ Starta **windows/out/Kicki.exe**. Programmet kör samma [C++-motor](../src/kicki
 | Mellanslag eller TRIG | Spela ett slag |
 | 1–6 eller ljudnamn | Läs in ljudets inställningar och tempo och provspela |
 | R eller LOOP | Starta eller stoppa upprepning |
-| + och − | Ändra tempot inom 40–240 BPM |
-| Dra en ratt uppåt eller nedåt | Ändra Masterdist eller Twister mellan 0 och 2 gånger |
-| Dra CV-reglagen åt sidan | Simulera −5 till +5 V. Högerklick nollställer |
+| F2 | Växla ljudkön mellan 50 och 100 ms. En längre kö ger mer tid för ljudtråden men fördröjer manuella slag |
+| F3 | Växla utnivån mellan 0 och −6 dB utan att ändra ljudens sparade inställningar |
+| + och − | Ändra tempot inom 30–300 BPM |
+| Dra en ratt uppåt eller nedåt | Pitch ±1 oktav, Decay ¼–4×, Masterdist och Twister 0–2× |
+| Dra i PITCH CV eller DECAY CV uppåt eller nedåt | Simulera −5 till +5 V. Högerklick kopplar bort moduleringen |
+| Klicka på TRIG-jacket | Spela ett slag. OUT visar ljudutgången |
+| Högerklicka på en ratt | Återställ den till ljudets grundvärde |
+| Håll en ljudknapp nedtryckt i 1,5 sekunder | Återställ platsens fabriksljud, rattar och tempo. Dra utanför knappen för att avbryta |
 
-CV läses vid varje slag. CV1 flyttar grundtonen upp till en oktav åt varje håll. CV2 skalar decay från en fjärdedel till fyra gånger grundvärdet. De här värdena ligger kvar vid ljudbyte. Twister är avstängd i Mejje och Roew enligt originalbanken. Masterdist påverkar de distorsionssteg som respektive preset har aktiverat.
+## Felsök knaster
+
+Spela samma ljud med LOOP. Prova först F2 och sedan F2 igen för att återgå till 50 ms. Prova därefter F3 separat. Jämför samma tempo och samma ljudkort hela tiden.
+
+**Tom kö** räknar hur ofta Kicki hittar Windows ljudkö helt tömd vid påfyllning. **Överstyrning** räknar 10 ms-block som når full digital nivå efter mixning och utnivå. Båda räknarna gäller sedan programstart. Titta efter ökningar när det knastrar. Räknarna kan inte upptäcka alla fel i drivrutinen eller mixern. Vid omstart återgår utgången till 50 ms och 0 dB.
+
+## Testa presets med Ableton Link
+
+1. Slå på Link i Ableton Live. Klicka på **LINK** i Kicki eller tryck **L** och välj **Aktivera Ableton Link**. Kontrollera att minst en annan enhet syns och att tempot stämmer.
+2. Välj slagindelning. **1/4** ger en kick på varje fjärdedel. Du kan också välja 1/2, 1/8 eller 1/16.
+3. Välj **Följ start och stopp** om du vill styra uppspelningen från Live. Aktivera även Start Stop Sync där. Annars kan du stänga dialogen och trycka **R** eller **LOOP** för att spela i takt. Lokal start eller stopp stänger av följläget i Kicki.
+
+Inställningarna gäller direkt. Stäng dialogen för att jobba med ljuden. Under synkad uppspelning hörs ett nytt eller importerat ljud på nästa slag. Mellanslag spelar fortfarande ett extra slag direkt. Link styr tempot medan synken är aktiv. Presetbyten ändrar inte sessionens tempo och varje ljud behåller sitt lokala BPM.
+
+Om kicken hörs för sent, prova ett negativt värde under **Tidsjustering**. Positiva värden fördröjer ljudet. Intervallet är ±50 ms. Link är avstängt när appen startar och finns bara i Windows-prototypen.
+
+## Importera ett ljud från webbsimulatorn
+
+1. Spara dina ändringar i webben med **Save to preset** och välj en plats. Klicka sedan på **Export slot**. **Save .kicki** exporterar hela banken och stöds inte i Windows.
+2. Klicka på **ÖPPNA .kicki** i Windows, tryck Ctrl+O eller dra filen till fönstret. Ljudet spelas en gång. Under **PREVIEW** kan du provspela med mellanslag, ändra rattarna och testa loopen.
+3. Välj en av de sex knapparna eller tryck 1–6. Bekräfta för att ersätta det ljudet. **Avbryt** eller Esc lämnar förhandslyssningen utan att spara.
+
+Platsens namn behålls. En liten markering under namnet visar att ett ljud importerats. Ljudet finns kvar efter omstart även om originalfilen flyttas. Importen gäller bara Windows-appen.
+
+De fyra rattarna och BPM sparas automatiskt per ljud i `%LOCALAPPDATA%\Kicki\presets-v1.txt`. En punkt uppe till höger på OLED-skärmen blinkar till när sparningen är klar. Ett utropstecken betyder att sparningen misslyckades. Vid långt tryck visar skärmen vilket ljud som återställs och en enpixelshög stapel växer från vänster till höger under RESET-texten.
+
+Vid omstart väljs senast använda ljud. CV och loopläge börjar avstängda. Pitch och Decay visar resultatet av ratt och CV tillsammans, begränsat till rattens intervall.
+
+CV läses vid varje slag. CV1 flyttar grundtonen upp till en oktav åt varje håll. CV2 skalar decay från en fjärdedel till fyra gånger grundvärdet. De här värdena ligger kvar vid ljudbyte. Twister fungerar på alla sex ljud. Mejje börjar på 0× för att behålla sitt grundljud. Masterdist påverkar de distorsionssteg som respektive preset har aktiverat.
 
 Displayen visar valt ljud, nivå, de första 256 ms av senaste slaget och båda rattvärdena. Markören på den fysiska ratten behöver passera det sparade värdet efter ljudbyte. Windows-rattarna kan direkt ställas i rätt läge.
 
 ## Bygg från projektroten i PowerShell
+
+Första bygget kräver Git och internet. Byggskriptet hämtar [Ableton Link 4.1.1](https://github.com/Ableton/link/tree/Link-4.1.1) med dess beroenden till `%LOCALAPPDATA%\Kicki\Link-4.1.1`.
 
 Stäng appen före ombyggnad. Installera vid behov Visual Studio med C++ för Windows och Windows SDK. Kör följande från projektroten med båda submodulerna utcheckade.
 

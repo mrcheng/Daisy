@@ -1,6 +1,6 @@
 window.KICKI_MEMORY_REPORT = {
     "target": "KickiDanielsson",
-    "generatedAt": "2026-12-26T12:55:49+01:00",
+    "generatedAt": "2026-12-29T14:34:22+01:00",
     "regions": [
         {
             "name": "FLASH",
