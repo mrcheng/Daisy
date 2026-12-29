@@ -1,7 +1,11 @@
 #pragma once
+#include <audioclient.h>
 #include <avrt.h>
+#include <mmdeviceapi.h>
 #include <mmreg.h>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <mutex>
 #include <thread>
 #include "kicki_render.h"
@@ -22,16 +26,18 @@ class Playback
         KickVoice voice;
         float dist, twist;
     };
-    static constexpr int frames = 480;
-    static constexpr int normal = 5, count = 10;
+    static constexpr UINT32 sampleRate = 48000;
     std::atomic<bool> extraBuffer{false}, attenuate{false};
     std::atomic<unsigned> emptyQueues{0}, overloads{0};
-    std::atomic<bool> writeFailed{false};
+    std::atomic<unsigned> normalMs{30}, extraMs{100};
+    std::atomic<bool> writeFailed{false}, openOk{false};
     float gain = 1;
-    HWAVEOUT device{};
-    HANDLE stop{}, ready{};
-    WAVEHDR buffers[count]{};
-    float samples[count][frames][2]{};
+    HANDLE stop{}, ready{}, started{};
+    IMMDeviceEnumerator* enumerator{};
+    IMMDevice* device{};
+    IAudioClient* client{};
+    IAudioRenderClient* render{};
+    UINT32 bufferFrames = 0, normalFrames = 1440, extraFrames = 4800;
     Hit hits[16]{};
     unsigned current = 0;
     double remaining = 0;
@@ -41,7 +47,7 @@ class Playback
     DWORD lastHit = 0;
     std::thread worker;
 
-    void Fill(int index, unsigned queued)
+    void Fill(float* outBuf, UINT32 frameCount, UINT32 queuedFrames)
     {
         Controls c;
         {
@@ -49,15 +55,16 @@ class Playback
             c = controls;
             controls.trigger = false;
         }
-        const bool linked = sync.BeginBlock(queued * frames,frames);
+        const bool linked = sync.BeginBlock(queuedFrames, frameCount);
         const float target = attenuate ? .5f : 1.f;
-        const float step = (target - gain) / frames;
+        const float step = (target - gain) / float(frameCount);
         bool overload = false;
         if(linked || !c.repeat) remaining = 0;
         bool played = false;
-        for(int i = 0; i < frames; i += 4)
+        for(UINT32 i = 0; i < frameCount; i += 4)
         {
-            const bool pulse = linked ? sync.Tick(i,c.repeat) : c.repeat && remaining <= 0;
+            const UINT32 chunk = frameCount - i < 4 ? frameCount - i : 4;
+            const bool pulse = linked ? sync.Tick(int(i), c.repeat) : c.repeat && remaining <= 0;
             if(c.trigger || pulse)
             {
                 if(c.trigger) remaining = 0;
@@ -70,21 +77,21 @@ class Playback
                 h.twist = c.panel.twist;
                 h.voice.Trigger(c.sound, c.panel.pitch, c.panel.decay);
             }
-            if(!linked && c.repeat) remaining -= 4;
+            if(!linked && c.repeat) remaining -= double(chunk);
             float mix[4]{};
             for(auto& hit : hits)
             {
                 if(!hit.voice.Active()) continue;
                 float l[4], r[4];
-                hit.voice.Render(l, r, 4, hit.dist, hit.twist);
-                for(int j=0; j<4; ++j) mix[j] += l[j];
+                hit.voice.Render(l, r, chunk, hit.dist, hit.twist);
+                for(UINT32 j = 0; j < chunk; ++j) mix[j] += l[j];
             }
-            for(int j=0; j<4; ++j)
+            for(UINT32 j = 0; j < chunk; ++j)
             {
                 gain += step;
                 const float out = mix[j] * gain;
                 if(fabsf(out) >= 1.f) overload = true;
-                samples[index][i+j][0] = samples[index][i+j][1] = out;
+                outBuf[(i + j) * 2] = outBuf[(i + j) * 2 + 1] = out;
             }
         }
         gain = target;
@@ -95,46 +102,164 @@ class Playback
         if(played) lastHit = GetTickCount();
     }
 
+    void CloseStream()
+    {
+        if(client) client->Stop();
+        if(render) { render->Release(); render = nullptr; }
+        if(client) { client->Release(); client = nullptr; }
+        if(device) { device->Release(); device = nullptr; }
+    }
+
+    bool OpenStream()
+    {
+        CloseStream();
+        if(!enumerator)
+        {
+            if(FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                       __uuidof(IMMDeviceEnumerator),
+                                       reinterpret_cast<void**>(&enumerator))))
+                return false;
+        }
+        if(FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device)))
+            return false;
+        if(FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                   reinterpret_cast<void**>(&client))))
+        {
+            CloseStream();
+            return false;
+        }
+
+        REFERENCE_TIME defPeriod = 100000, minPeriod = 0;
+        if(FAILED(client->GetDevicePeriod(&defPeriod, &minPeriod)) || defPeriod <= 0)
+            defPeriod = 100000;
+        const REFERENCE_TIME reqDuration = std::max<REFERENCE_TIME>(1000000, defPeriod * 6);
+        WAVEFORMATEX fmt{WAVE_FORMAT_IEEE_FLOAT, 2, sampleRate, sampleRate * 8, 8, 32, 0};
+        const DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+                          | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                          | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        if(FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, reqDuration, 0, &fmt, nullptr)))
+        {
+            CloseStream();
+            return false;
+        }
+        if(FAILED(client->GetBufferSize(&bufferFrames)) || !bufferFrames
+           || FAILED(client->SetEventHandle(ready))
+           || FAILED(client->GetService(__uuidof(IAudioRenderClient),
+                                        reinterpret_cast<void**>(&render))))
+        {
+            CloseStream();
+            return false;
+        }
+
+        const UINT32 periodFrames = UINT32((defPeriod * sampleRate + 9999999LL) / 10000000LL);
+        normalFrames = std::min(bufferFrames, std::max<UINT32>(1440u, periodFrames * 3));
+        extraFrames = bufferFrames;
+        normalMs = unsigned((normalFrames * 1000ULL + sampleRate / 2) / sampleRate);
+        extraMs = unsigned((extraFrames * 1000ULL + sampleRate / 2) / sampleRate);
+
+        const UINT32 initial = extraBuffer ? extraFrames : normalFrames;
+        BYTE* data = nullptr;
+        if(FAILED(render->GetBuffer(initial, &data))
+           || FAILED(render->ReleaseBuffer(initial, AUDCLNT_BUFFERFLAGS_SILENT)))
+        {
+            CloseStream();
+            return false;
+        }
+        ResetEvent(ready);
+        if(FAILED(client->Start()))
+        {
+            CloseStream();
+            return false;
+        }
+        return true;
+    }
+
+    bool RecoverStream()
+    {
+        for(int attempt = 0; attempt < 5; ++attempt)
+        {
+            if(WaitForSingleObject(stop, attempt ? 150 : 0) == WAIT_OBJECT_0)
+                return false;
+            if(OpenStream()) return true;
+        }
+        writeFailed = true;
+        return false;
+    }
+
     void Run()
     {
+        const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         DWORD task = 0;
         HANDLE priority = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
-        HANDLE events[] = {stop, ready};
-        int next = normal;
-        while(WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1)
+        const bool ok = SUCCEEDED(comHr) && OpenStream();
+        openOk = ok;
+        SetEvent(started);
+
+        if(ok)
         {
-            // Refill in submission order. Shrinking the queue lets it drain
-            // naturally, without discarding any already rendered audio.
-            unsigned queued = 0;
-            for(const auto& b : buffers)
-                if(b.dwFlags & WHDR_INQUEUE) ++queued;
-            if(!queued) ++emptyQueues;
-            const unsigned target = extraBuffer ? count : normal;
-            while(queued < target)
+            HANDLE events[] = {stop, ready};
+            for(;;)
             {
-                Fill(next,queued);
-                if(waveOutWrite(device, &buffers[next], sizeof(WAVEHDR)))
+                const DWORD wait = WaitForMultipleObjects(2, events, FALSE, 2000);
+                if(wait == WAIT_OBJECT_0) break;
+                if(wait != WAIT_OBJECT_0 + 1 && wait != WAIT_TIMEOUT) break;
+
+                UINT32 padding = 0;
+                HRESULT hr = client->GetCurrentPadding(&padding);
+                if(hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING)
+                {
+                    if(!RecoverStream()) break;
+                    continue;
+                }
+                if(FAILED(hr))
                 {
                     writeFailed = true;
                     break;
                 }
-                ++queued;
-                next = (next + 1) % count;
+                if(padding == 0) ++emptyQueues;
+
+                // Keep the WASAPI queue at normalFrames (default ~30 ms) or extraFrames (~100 ms).
+                // Shrinking the target lets the extra audio drain naturally without discarding samples.
+                const UINT32 target = extraBuffer ? extraFrames : normalFrames;
+                if(padding >= target) continue;
+                const UINT32 toWrite = std::min(bufferFrames - padding, target - padding);
+                if(!toWrite) continue;
+
+                BYTE* data = nullptr;
+                hr = render->GetBuffer(toWrite, &data);
+                if(SUCCEEDED(hr))
+                {
+                    Fill(reinterpret_cast<float*>(data), toWrite, padding);
+                    hr = render->ReleaseBuffer(toWrite, 0);
+                }
+                if(hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING)
+                {
+                    if(!RecoverStream()) break;
+                }
+                else if(FAILED(hr))
+                {
+                    writeFailed = true;
+                    break;
+                }
             }
         }
+
+        CloseStream();
+        if(enumerator) { enumerator->Release(); enumerator = nullptr; }
         if(priority) AvRevertMmThreadCharacteristics(priority);
+        if(SUCCEEDED(comHr)) CoUninitialize();
     }
 
   public:
     LinkSync sync;
-    void ToggleBuffer() { extraBuffer = !extraBuffer; SetEvent(ready); }
+    void ToggleBuffer() { extraBuffer = !extraBuffer; }
     void ToggleGain() { attenuate = !attenuate; }
     void Status(wchar_t (&text)[128]) const
     {
         if(writeFailed) wcscpy_s(text,L"Ljudfel vid skrivning. Starta om Kicki.");
-        else swprintf_s(text,L"F2  %d ms    ·    F3  %s dB    ·    Tom kö  %u    ·    Överstyrning  %u",
-                        extraBuffer ? 100 : 50, attenuate ? L"−6" : L"0",
-                        emptyQueues.load(),overloads.load());
+        else swprintf_s(text,L"F2  %u ms    ·    F3  %s dB    ·    Tom kö  %u    ·    Överstyrning  %u",
+                        extraBuffer ? extraMs.load() : normalMs.load(), attenuate ? L"−6" : L"0",
+                        emptyQueues.load(), overloads.load());
     }
     void Submit(const Panel& panel, const Settings& sound, int bpm, bool repeat, bool trigger)
     {
@@ -151,23 +276,21 @@ class Playback
 
     bool Open()
     {
-        for(auto& h : hits) h.voice.Init(48000);
+        for(auto& h : hits) h.voice.Init(float(sampleRate));
         stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if(!stop || !ready) return false;
-        WAVEFORMATEX fmt{WAVE_FORMAT_IEEE_FLOAT, 2, 48000, 384000, 8, 32, 0};
-        if(waveOutOpen(&device, WAVE_MAPPER, &fmt, DWORD_PTR(ready), 0, CALLBACK_EVENT))
-            return false;
-        waveOutPause(device);
-        for(int i=0; i<count; ++i)
-        {
-            buffers[i].lpData = reinterpret_cast<char*>(samples[i]);
-            buffers[i].dwBufferLength = sizeof samples[i];
-            if(waveOutPrepareHeader(device, &buffers[i], sizeof(WAVEHDR))
-               || (i<normal && waveOutWrite(device, &buffers[i], sizeof(WAVEHDR)))) return false;
-        }
+        started = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if(!stop || !ready || !started) return false;
         worker = std::thread(&Playback::Run, this);
-        return waveOutRestart(device) == MMSYSERR_NOERROR;
+        WaitForSingleObject(started, INFINITE);
+        CloseHandle(started);
+        started = nullptr;
+        if(!openOk)
+        {
+            worker.join();
+            return false;
+        }
+        return true;
     }
 
     ~Playback()
@@ -177,12 +300,7 @@ class Playback
             SetEvent(stop);
             worker.join();
         }
-        if(device)
-        {
-            waveOutReset(device);
-            for(auto& buffer : buffers) waveOutUnprepareHeader(device,&buffer,sizeof buffer);
-            waveOutClose(device);
-        }
+        if(started) CloseHandle(started);
         if(ready) CloseHandle(ready);
         if(stop) CloseHandle(stop);
     }

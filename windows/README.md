@@ -7,7 +7,7 @@ Starta **windows/out/Kicki.exe**. Programmet kör samma [C++-motor](../src/kicki
 | Mellanslag eller TRIG | Spela ett slag |
 | 1–6 eller ljudnamn | Läs in ljudets inställningar och tempo och provspela |
 | R eller LOOP | Starta eller stoppa upprepning |
-| F2 | Växla ljudkön mellan 50 och 100 ms. En längre kö ger mer tid för ljudtråden men fördröjer manuella slag |
+| F2 | Växla ljudkön mellan 30 och 100 ms. En längre kö ger mer tid för ljudtråden men fördröjer manuella slag |
 | F3 | Växla utnivån mellan 0 och −6 dB utan att ändra ljudens sparade inställningar |
 | + och − | Ändra tempot inom 30–300 BPM |
 | Dra en ratt uppåt eller nedåt | Pitch ±1 oktav, Decay ¼–4×, Masterdist och Twister 0–2× |
@@ -18,9 +18,9 @@ Starta **windows/out/Kicki.exe**. Programmet kör samma [C++-motor](../src/kicki
 
 ## Felsök knaster
 
-Spela samma ljud med LOOP. Prova först F2 och sedan F2 igen för att återgå till 50 ms. Prova därefter F3 separat. Jämför samma tempo och samma ljudkort hela tiden.
+Spela samma ljud med LOOP. Prova först F2 och sedan F2 igen för att återgå till 30 ms. Prova därefter F3 separat. Jämför samma tempo och samma ljudkort hela tiden.
 
-**Tom kö** räknar hur ofta Kicki hittar Windows ljudkö helt tömd vid påfyllning. **Överstyrning** räknar 10 ms-block som når full digital nivå efter mixning och utnivå. Båda räknarna gäller sedan programstart. Titta efter ökningar när det knastrar. Räknarna kan inte upptäcka alla fel i drivrutinen eller mixern. Vid omstart återgår utgången till 50 ms och 0 dB.
+**Tom kö** räknar hur ofta Kicki hittar Windows ljudkö helt tömd vid påfyllning. **Överstyrning** räknar 10 ms-block som når full digital nivå efter mixning och utnivå. Båda räknarna gäller sedan programstart. Titta efter ökningar när det knastrar. Räknarna kan inte upptäcka alla fel i drivrutinen eller mixern. Vid omstart återgår utgången till 30 ms och 0 dB.
 
 ## Testa presets med Ableton Link
 

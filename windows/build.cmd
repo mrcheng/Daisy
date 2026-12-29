@@ -27,4 +27,4 @@ if /i "%1"=="share" (
 )
 rc /nologo /fo link.res %RESOURCE% || exit /b 1
 set "LINK=link.res ws2_32.lib iphlpapi.lib"
-cl /nologo /std:c++17 /EHsc /utf-8 /O2 /MT /I..\..\src /I%DSP% /I..\..\libDaisy\src /Tp..\..\libDaisy\src\util\oled_fonts.c ..\..\windows\panel.cpp kicki_voice.obj svf.obj /Fe:%APP% /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib gdiplus.lib winmm.lib avrt.lib windowsapp.lib comdlg32.lib shell32.lib
+cl /nologo /std:c++20 /EHsc /utf-8 /O2 /MT /I..\..\src /I%DSP% /I..\..\libDaisy\src /Tp..\..\libDaisy\src\util\oled_fonts.c ..\..\windows\panel.cpp kicki_voice.obj svf.obj /Fe:%APP% /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib gdiplus.lib ole32.lib avrt.lib windowsapp.lib comdlg32.lib shell32.lib
