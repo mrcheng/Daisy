@@ -328,6 +328,7 @@
                             <input id="wavefolderOn" type="checkbox">
                             Wavefolder
                         </label>
+                        <label for="wavefolderDrive">Drive</label>
                         <div class="value-row">
                             <input id="wavefolderDrive" type="range" min="0" max="1" step="0.01" value="0.20">
                             <span class="readout" id="wavefolderDriveReadout">0.20</span>
@@ -336,7 +337,23 @@
                             <label><input type="radio" name="foldMode" value="sine" checked>Sine Fold</label>
                             <label><input type="radio" name="foldMode" value="classic">Classic Fold</label>
                         </div>
-                        <span class="control-description" id="classicNote" hidden>Classic Fold is web only. Firmware uses Sine Fold.</span>
+                        <div id="classicControls" hidden>
+                            <div class="control">
+                                <label for="foldThreshold">Fold</label>
+                                <div class="value-row">
+                                    <input id="foldThreshold" type="range" min="0.10" max="1" step="0.01" value="1">
+                                    <span class="readout" id="foldThresholdReadout">1.00</span>
+                                </div>
+                                <p class="control-description">Lower the threshold for more folds.</p>
+                                <label for="foldBias">Bias</label>
+                                <div class="value-row">
+                                    <input id="foldBias" type="range" min="-1" max="1" step="0.01" value="0">
+                                    <span class="readout" id="foldBiasReadout">0.00</span>
+                                </div>
+                                <p class="control-description">Negative folds troughs first. Positive folds peaks first.</p>
+                                <p class="control-description">Classic Fold is web only. Firmware uses Sine Fold.</p>
+                            </div>
+                        </div>
                     </div>
 
                     <div class="control effect-control">
@@ -623,6 +640,8 @@
             simpleClipDrive: document.querySelector("#simpleClipDrive"),
             overdriveDrive: document.querySelector("#overdriveDrive"),
             wavefolderDrive: document.querySelector("#wavefolderDrive"),
+            foldThreshold: document.querySelector("#foldThreshold"),
+            foldBias: document.querySelector("#foldBias"),
             saturationDrive: document.querySelector("#saturationDrive"),
             gain: document.querySelector("#gain"),
             bpm: document.querySelector("#bpm"),
@@ -680,7 +699,7 @@
             saturationPosition: document.querySelector("#saturationPosition"),
             foldModes: document.querySelectorAll('input[name="foldMode"]'),
             classicFold: document.querySelector('input[name="foldMode"][value="classic"]'),
-            classicNote: document.querySelector("#classicNote"),
+            classicControls: document.querySelector("#classicControls"),
             twisterPosition: document.querySelector("#twisterPosition"),
             adsrGraph: document.querySelector("#adsrGraph"),
             adsrLine: document.querySelector("#adsrLine"),
@@ -1483,6 +1502,8 @@
                 overdriveDrive: value("overdriveDrive"),
                 wavefolderOn: checked("wavefolderOn"),
                 foldMode: els.classicFold.checked ? "classic" : "sine",
+                foldThreshold: value("foldThreshold"),
+                foldBias: value("foldBias"),
                 wavefolderDrive: value("wavefolderDrive"),
                 saturationOn: checked("saturationOn"),
                 saturationPost: els.saturationPosition.value === "post",
@@ -1570,6 +1591,8 @@
             // Presets saved before the mode selector always used sine folding.
             const mode = settings.foldMode === "classic" ? "classic" : "sine";
             els.foldModes.forEach(input => { input.checked = input.value === mode; });
+            setControl("foldThreshold", settings.foldThreshold ?? 1);
+            setControl("foldBias", settings.foldBias ?? 0);
             if(typeof settings.saturationPost === "boolean") {
                 els.saturationPosition.value = settings.saturationPost ? "post" : "pre";
             }
@@ -1892,7 +1915,9 @@
             drawRackOled();
             drawTwisterWaveform();
             els.saturationPosition.disabled = !checked("saturationOn");
-            els.classicNote.hidden = !checked("wavefolderOn") || !els.classicFold.checked;
+            els.classicControls.hidden = !els.classicFold.checked;
+            document.querySelector("#foldThresholdReadout").textContent = value("foldThreshold").toFixed(2);
+            document.querySelector("#foldBiasReadout").textContent = value("foldBias").toFixed(2);
             updateAdsrGraph();
         }
 
@@ -2287,15 +2312,17 @@
             return driven / (1 + Math.abs(driven));
         }
 
-        function fold(sig, drive, mode) {
+        function fold(sig, drive, mode, threshold = 1, bias = 0) {
             if(mode === "classic") {
                 if(drive === 0) return sig;
-                // Mirror each successive interval at +/-1, then restore input gain.
-                const gain = 1 + drive * 8;
-                const level = Math.abs(sig) * gain;
+                // Normalize to +/-1, shift the fold points and remove the offset afterwards.
+                const gain = (1 + drive * 8) / threshold;
+                const shifted = sig * gain + bias;
+                const level = Math.abs(shifted);
                 if(level <= 1) return sig;
                 const phase = (level + 1) % 4;
-                return Math.sign(sig) * (1 - Math.abs(phase - 2)) / gain;
+                const folded = Math.sign(shifted) * (1 - Math.abs(phase - 2));
+                return (folded - bias) / gain;
             }
             return Math.sin(sig * (1 + drive * 8) * Math.PI * 0.5);
         }
@@ -2530,7 +2557,8 @@
                 sig = saturate(sig, effectiveDistDrive(settings, settings.overdriveDrive));
             }
             if(settings.wavefolderOn) {
-                sig = fold(sig, effectiveDistDrive(settings, settings.wavefolderDrive), settings.foldMode);
+                sig = fold(sig, effectiveDistDrive(settings, settings.wavefolderDrive),
+                           settings.foldMode, settings.foldThreshold, settings.foldBias);
             }
             if(settings.saturationOn && !settings.saturationPost) {
                 sig = saturate(sig, effectiveDistDrive(settings, settings.saturationDrive));
