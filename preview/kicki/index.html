@@ -332,6 +332,11 @@
                             <input id="wavefolderDrive" type="range" min="0" max="1" step="0.01" value="0.20">
                             <span class="readout" id="wavefolderDriveReadout">0.20</span>
                         </div>
+                        <div class="fold-mode" role="radiogroup" aria-label="Wavefolder type">
+                            <label><input type="radio" name="foldMode" value="sine" checked>Sine Fold</label>
+                            <label><input type="radio" name="foldMode" value="classic">Classic Fold</label>
+                        </div>
+                        <span class="control-description" id="classicNote" hidden>Classic Fold is web only. Firmware uses Sine Fold.</span>
                     </div>
 
                     <div class="control effect-control">
@@ -673,6 +678,9 @@
             memoryGrid: document.querySelector("#memoryGrid"),
             memoryTime: document.querySelector("#memoryTime"),
             saturationPosition: document.querySelector("#saturationPosition"),
+            foldModes: document.querySelectorAll('input[name="foldMode"]'),
+            classicFold: document.querySelector('input[name="foldMode"][value="classic"]'),
+            classicNote: document.querySelector("#classicNote"),
             twisterPosition: document.querySelector("#twisterPosition"),
             adsrGraph: document.querySelector("#adsrGraph"),
             adsrLine: document.querySelector("#adsrLine"),
@@ -1474,6 +1482,7 @@
                 overdriveOn: checked("overdriveOn"),
                 overdriveDrive: value("overdriveDrive"),
                 wavefolderOn: checked("wavefolderOn"),
+                foldMode: els.classicFold.checked ? "classic" : "sine",
                 wavefolderDrive: value("wavefolderDrive"),
                 saturationOn: checked("saturationOn"),
                 saturationPost: els.saturationPosition.value === "post",
@@ -1558,6 +1567,9 @@
                 }
             });
 
+            // Presets saved before the mode selector always used sine folding.
+            const mode = settings.foldMode === "classic" ? "classic" : "sine";
+            els.foldModes.forEach(input => { input.checked = input.value === mode; });
             if(typeof settings.saturationPost === "boolean") {
                 els.saturationPosition.value = settings.saturationPost ? "post" : "pre";
             }
@@ -1880,6 +1892,7 @@
             drawRackOled();
             drawTwisterWaveform();
             els.saturationPosition.disabled = !checked("saturationOn");
+            els.classicNote.hidden = !checked("wavefolderOn") || !els.classicFold.checked;
             updateAdsrGraph();
         }
 
@@ -2274,7 +2287,16 @@
             return driven / (1 + Math.abs(driven));
         }
 
-        function fold(sig, drive) {
+        function fold(sig, drive, mode) {
+            if(mode === "classic") {
+                if(drive === 0) return sig;
+                // Mirror each successive interval at +/-1, then restore input gain.
+                const gain = 1 + drive * 8;
+                const level = Math.abs(sig) * gain;
+                if(level <= 1) return sig;
+                const phase = (level + 1) % 4;
+                return Math.sign(sig) * (1 - Math.abs(phase - 2)) / gain;
+            }
             return Math.sin(sig * (1 + drive * 8) * Math.PI * 0.5);
         }
 
@@ -2508,7 +2530,7 @@
                 sig = saturate(sig, effectiveDistDrive(settings, settings.overdriveDrive));
             }
             if(settings.wavefolderOn) {
-                sig = fold(sig, effectiveDistDrive(settings, settings.wavefolderDrive));
+                sig = fold(sig, effectiveDistDrive(settings, settings.wavefolderDrive), settings.foldMode);
             }
             if(settings.saturationOn && !settings.saturationPost) {
                 sig = saturate(sig, effectiveDistDrive(settings, settings.saturationDrive));
@@ -2691,6 +2713,10 @@
             });
         });
 
+        els.foldModes.forEach(input => input.addEventListener("change", () => {
+            updateReadouts();
+            saveSettings();
+        }));
         els.saturationPosition.addEventListener("change", () => {
             updateFirmwareValues();
             saveSettings();

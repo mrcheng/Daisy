@@ -784,6 +784,34 @@ h1 {
     align-content: start;
 }
 
+.fold-mode {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.fold-mode label {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    flex: 1 0 auto;
+    padding: 8px 6px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.fold-mode input {
+    margin: 0;
+    accent-color: var(--accent);
+}
+
+.fold-mode label:has(:checked) {
+    color: var(--text);
+    border-color: var(--accent);
+}
+
 .macro-control {
     max-width: 420px;
     margin-bottom: 16px;
